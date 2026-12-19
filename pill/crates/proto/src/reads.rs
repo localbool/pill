@@ -3165,6 +3165,9 @@ pub enum JobOutputFrom {
 
 /// One job's output, for `job.output`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+// Unknown keys are refused, not dropped: a guessed `offset` or `tail_bytes`
+// read as nothing would answer from byte 0 as if it had been honoured.
+#[serde(deny_unknown_fields)]
 pub struct JobOutputArgs {
     // B95: also read as `id`, the key `job_start` answers with. Not in the schema.
     #[serde(alias = "id")]
@@ -3284,6 +3287,13 @@ mod tests {
         assert_eq!(serde_json::to_value(&zero).unwrap(), serde_json::json!({ "job": job, "after": 0, "max_bytes": 512, "from": "head" }));
         assert!(serde_json::from_value::<JobOutputArgs>(serde_json::json!({ "job": job, "id": job })).is_err(), "both keys at once are refused");
         assert!(serde_json::from_value::<JobOutputArgs>(serde_json::json!({ "after": 0 })).is_err(), "neither key is still refused");
+        for key in ["offset", "tail_bytes", "lines"] {
+            for named in ["job", "id"] {
+                let err = serde_json::from_value::<JobOutputArgs>(serde_json::json!({ named: job, key: 5000 })).expect_err("an unknown key is refused").to_string();
+                assert!(err.contains(&format!("unknown field `{key}`")), "{named} + {key}: {err}");
+                assert!(err.contains("`job`") && err.contains("`after`"), "{named} + {key} names what it takes: {err}");
+            }
+        }
 
         let page = "pag_01M9D1C1B0AAH8K71QE6PTNPP8";
         let canonical: PageReadArgs = serde_json::from_value(serde_json::json!({ "page": page, "version": 2 })).expect("page");

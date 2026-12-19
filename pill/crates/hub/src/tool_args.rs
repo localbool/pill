@@ -3603,16 +3603,17 @@ mod tests {
             normalized(tool, &mut args).unwrap_or_else(|why| panic!("{tool} {sent}: {why}"));
             assert_eq!(args, sent, "{tool}: left as sent");
         }
-        // Left so, the record still refuses it for the field it wants, or
-        // reads the field serde reads.
+        // Left so, the record still refuses it for the field it wants, and
+        // refuses a key it does not take: `JobOutputArgs` reads `id` by
+        // serde's own alias, so the `job_id` left beside it is unknown.
         let mut args = json!({ "page": "rules.md" });
         normalized("wiki_read", &mut args).unwrap();
         let why = from_args::<pill_proto::wiki::WikiReadArgs>(args).expect_err("no slug").to_string();
         assert!(why.contains("missing field `slug`"), "{why}");
         let mut args = json!({ "id": JOB, "job_id": "job_01ARZ3NDEKTSV4RRFFQ69G5FAV" });
         normalized("job_output", &mut args).unwrap();
-        let output: pill_proto::reads::JobOutputArgs = from_args(args).expect("serde's own alias");
-        assert_eq!(output.job.to_string(), JOB);
+        let why = from_args::<pill_proto::reads::JobOutputArgs>(args).expect_err("`job_id` beside `id` is unknown").to_string();
+        assert!(why.contains("unknown field `job_id`"), "{why}");
         let mut args = json!({ "id": "thr_01M9RGWQCG2B5RVPQDZ15TP7M0", "proof": { "kind": "manual", "note": "x" } });
         normalized("item_close", &mut args).unwrap();
         let why = command("item.close", args).expect_err("no item").to_string();
