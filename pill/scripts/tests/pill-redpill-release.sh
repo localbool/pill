@@ -526,7 +526,9 @@ chmod 0600 "$key"
 # pill-node (less <missing>), and app/pill-build.json built as <app>.
 # A Linux one carries pill-shim, pill-zoho-cliq, pill-dropbox-sign and
 # pill-quickbooks too, a macOS one
-# PillNode.app (less <missing>). Each carries Cua Driver in cua/ (its
+# PillNode.app (less <missing> PillNode.app, or one of its files), its
+# programs 0755 as package.sh packs them, the rest 0644; a <missing> of
+# mode0644:<file in Contents> packs that one 0644. Each carries Cua Driver in cua/ (its
 # licence always there, cua-driver less <missing>) and
 # the Isolated VM's helpers of its target with their licence and notice
 # files (pill/scripts/package.sh's, less <missing>).
@@ -548,9 +550,14 @@ mkdist() { # dir version os-arch app [missing]
   done
   case "$3" in macos-*)
     if [ "${5:-}" != PillNode.app ]; then
-      for f in Info.plist MacOS/pill-node Helpers/cua-driver; do
+      for f in Info.plist Resources/LICENSE-cua-driver MacOS/pill-node MacOS/pill-zoho-cliq MacOS/pill-dropbox-sign MacOS/pill-quickbooks MacOS/pill-printenv Helpers/cua-driver Frameworks/libkrun.1.dylib Frameworks/README; do
+        [ "$f" != "${5:-}" ] || continue
+        # libkrun runs on Apple silicon alone: an Intel app has none.
+        case "$3 $f" in "macos-x86_64 Frameworks/libkrun.1.dylib") continue ;; esac
         mkdir -p "$(dirname "$tmp/stage/$top/PillNode.app/Contents/$f")"
         printf 'x' >"$tmp/stage/$top/PillNode.app/Contents/$f"
+        case "$f" in MacOS/* | Helpers/* | *.dylib) chmod 0755 "$tmp/stage/$top/PillNode.app/Contents/$f" ;; *) chmod 0644 "$tmp/stage/$top/PillNode.app/Contents/$f" ;; esac
+        [ "mode0644:$f" != "${5:-}" ] || chmod 0644 "$tmp/stage/$top/PillNode.app/Contents/$f"
       done
     fi ;;
   esac
@@ -802,6 +809,35 @@ exits "a macOS tarball with no PillNode.app is refused" 1 run --version 0.1.1-re
 says "  ... naming it" "$tmp/err" "has no PillNode.app/Contents/Info.plist"
 rm -rf "$tmp/macdist"; mkdist "$tmp/macdist" 0.1.1-redpill.2 macos-aarch64 0.1.1-redpill.2
 exits "a macOS tarball with PillNode.app is taken" 0 run --version 0.1.1-redpill.2 --changelog "$feed" --dist "$tmp/macdist" --key "$key" --dry-run
+# PillNode.app as packed: its helpers there, and every program executable
+# in the tarball itself (0.1.1-redpill.35 shipped pill-zoho-cliq 0644).
+for f in MacOS/pill-zoho-cliq MacOS/pill-dropbox-sign MacOS/pill-quickbooks MacOS/pill-printenv; do
+  rm -rf "$tmp/macdist"; mkdist "$tmp/macdist" 0.1.1-redpill.2 macos-aarch64 0.1.1-redpill.2 "$f"
+  : >"$log"
+  exits "a macOS tarball with no PillNode.app/Contents/$f is refused" 1 run --version 0.1.1-redpill.2 --changelog "$feed" --dist "$tmp/macdist" --key "$key" --dry-run
+  says "  ... naming it" "$tmp/err" "has no PillNode.app/Contents/$f"
+  says_not "  ... before sums" "$log" "pill-release sums"
+done
+for f in MacOS/pill-node MacOS/pill-zoho-cliq MacOS/pill-dropbox-sign MacOS/pill-quickbooks MacOS/pill-printenv Helpers/cua-driver Frameworks/libkrun.1.dylib; do
+  rm -rf "$tmp/macdist"; mkdist "$tmp/macdist" 0.1.1-redpill.2 macos-aarch64 0.1.1-redpill.2 "mode0644:$f"
+  : >"$log"
+  exits "a macOS tarball packing PillNode.app's $f 0644 is refused" 1 run --version 0.1.1-redpill.2 --changelog "$feed" --dist "$tmp/macdist" --key "$key" --dry-run
+  says "  ... naming it and its mode" "$tmp/err" "packs PillNode.app's $f (-rw-r--r--) without +x"
+  says_not "  ... before sums" "$log" "pill-release sums"
+done
+# An unlisted helper the app gains later is held to it too.
+rm -rf "$tmp/macdist"; mkdist "$tmp/macdist" 0.1.1-redpill.2 macos-aarch64 0.1.1-redpill.2
+mkdir -p "$tmp/mx"; tar -xzf "$tmp/macdist/pill-v0.1.1-redpill.2-macos-aarch64.tar.gz" -C "$tmp/mx"
+printf 'x' >"$tmp/mx/pill-v0.1.1-redpill.2-macos-aarch64/PillNode.app/Contents/Helpers/pill-new-helper"
+chmod 0644 "$tmp/mx/pill-v0.1.1-redpill.2-macos-aarch64/PillNode.app/Contents/Helpers/pill-new-helper"
+tar -czf "$tmp/macdist/pill-v0.1.1-redpill.2-macos-aarch64.tar.gz" -C "$tmp/mx" pill-v0.1.1-redpill.2-macos-aarch64
+rm -rf "$tmp/mx"
+exits "a macOS tarball packing an unlisted Helpers/ program 0644 is refused" 1 run --version 0.1.1-redpill.2 --changelog "$feed" --dist "$tmp/macdist" --key "$key" --dry-run
+says "  ... naming it" "$tmp/err" "packs PillNode.app's Helpers/pill-new-helper (-rw-r--r--) without +x"
+# What is no program stays 0644 and is taken so: its Info.plist, a licence,
+# a non-dylib file in Frameworks (all 0644 in every tarball above).
+rm -rf "$tmp/macdist"; mkdist "$tmp/macdist" 0.1.1-redpill.2 macos-aarch64 0.1.1-redpill.2
+exits "a macOS tarball with Info.plist, Resources and Frameworks/README 0644 is taken" 0 run --version 0.1.1-redpill.2 --changelog "$feed" --dist "$tmp/macdist" --key "$key" --dry-run
 rm -rf "$tmp/appdist"; mkdist "$tmp/appdist" 0.1.1-redpill.2 linux-x86_64 0.1.1-redpill.1
 exits "a web app built as another version is refused" 1 run --version 0.1.1-redpill.2 --changelog "$feed" --dist "$tmp/appdist" --key "$key" --dry-run
 says "  ... saying so" "$tmp/err" "web app is built as 0.1.1-redpill.1"
@@ -1590,9 +1626,10 @@ for a in ${FAKE_MAC_OUT-$want}; do
   if [ "${PILL_PACKAGE_ALLOW_MISSING:-0}" = 1 ] && [ "${FAKE_MAC_DROP_HELPERS:-0}" = 1 ]; then helpers=""; fi
   mkdir -p "$out/stage/$top/cua"; printf 'MIT' >"$out/stage/$top/cua/LICENSE-cua-driver"
   for b in pill pill-hub pill-node $helpers; do mkdir -p "$(dirname "$out/stage/$top/$b")"; printf 'bin' >"$out/stage/$top/$b"; done
-  for f in Info.plist MacOS/pill-node Helpers/cua-driver; do
+  for f in Info.plist MacOS/pill-node MacOS/pill-zoho-cliq MacOS/pill-dropbox-sign MacOS/pill-quickbooks MacOS/pill-printenv Helpers/cua-driver; do
     mkdir -p "$(dirname "$out/stage/$top/PillNode.app/Contents/$f")"
     printf 'x' >"$out/stage/$top/PillNode.app/Contents/$f"
+    case "$f" in MacOS/* | Helpers/*) chmod 0755 "$out/stage/$top/PillNode.app/Contents/$f" ;; esac
   done
   cp "$app/index.html" "$app/pill-build.json" "$out/stage/$top/app/"
   mkdir -p "$out/stage/$top/app/assets"; printf 'x' >"$out/stage/$top/app/assets/i.js"

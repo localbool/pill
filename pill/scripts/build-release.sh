@@ -67,8 +67,10 @@
 # app (pill/packaging/macos-node): made from that arch's binaries once
 # everything is built (pill/scripts/make-macos-node-app.sh), signed inside
 # out (macos-sign.sh --node-app: ad hoc, or the Developer ID in
-# PILL_MACOS_SIGN_IDENTITY) and checked (check-macos-app.sh). The Isolated
-# VM's helpers outside it are signed with that Developer ID too
+# PILL_MACOS_SIGN_IDENTITY) and checked (check-macos-app.sh), then checked
+# again as packed: unpacked from its tarball (packed_node_app), since
+# package.sh sets every file's mode afresh. The Isolated VM's helpers
+# outside it are signed with that Developer ID too
 # (macos-sign.sh --vm-helpers), and each tarball packed is read back: with a
 # Developer ID, every program and library in it, inside PillNode.app and out,
 # must carry PillNode.app's (check-macos-signatures.sh). So one identity signs
@@ -1120,8 +1122,37 @@ if [ "$os" = windows ]; then
   python3 -I "$here/check-windows-crt.py" --readobj "$PILL_READOBJ" --check-versioninfo --expected-version "$version" "$out/bin/x86_64" || exit 1
 fi
 
+# PillNode.app checked again as packed: package.sh copies the app and sets
+# every file's mode afresh, so the check above, of the app before packing,
+# says nothing of what a Mac unpacks (0.1.1-redpill.35's pill-zoho-cliq
+# passed it and shipped 0644). The packed tarball's app is unpacked into a
+# folder of its own, removed whether it passes or not, and checked whole by
+# check-macos-app.sh: pill-node, the integration helpers beside it and Cua
+# Driver executable, Contents/MacOS Mach-O alone, its Info.plist.
+packed_node_app() { # tarball: its PillNode.app checked as unpacked, or say why and fail
+  local tarball="$1" top dir rc=0
+  top="$(basename "$tarball" .tar.gz)"
+  # No folder, no check: never a removal of an empty or unknown path.
+  dir="$(mktemp -d "${TMPDIR:-/tmp}/pill-packed-node-app.XXXXXX")" || return 1
+  [ -n "$dir" ] && [ -d "$dir" ] || return 1
+  mkdir -p "$dir/x"
+  if ! tar -xzf "$tarball" -C "$dir/x" "$top/PillNode.app" >"$dir/tar.err" 2>&1 || [ ! -d "$dir/x/$top/PillNode.app" ]; then
+    echo "build-release.sh: ${tarball##*/} has no PillNode.app to check" >&2
+    rc=1
+  elif ! bash "$here/check-macos-app.sh" "$dir/x/$top/PillNode.app" >"$dir/check.out" 2>&1; then
+    grep '^FAIL' "$dir/check.out" | sed "s#^#build-release.sh: ${tarball##*/}: #" >&2 || true
+    echo "build-release.sh: ${tarball##*/} packs PillNode.app wrong: as unpacked it fails check-macos-app.sh" >&2
+    rc=1
+  fi
+  rm -rf "$dir" || true
+  return "$rc"
+}
+
 for a in "${arches[@]}"; do
   bash "$here/package.sh" "$version" "$os" "$a" "$out/bin/$a" "$app_dist" "$out/dist"
+  if [ "$os" = macos ] && [ -d "$out/bin/$a/PillNode.app" ]; then
+    packed_node_app "$out/dist/pill-v$version-$os-$a.tar.gz" || exit 1
+  fi
   # What is shipped, not what was signed: with a Developer ID, no program or
   # library left ad hoc or another's, beside PillNode.app or inside it.
   if [ "$os" = macos ] && [ "${PILL_MACOS_SIGN_IDENTITY:--}" != "-" ] && [ -d "$out/bin/$a/PillNode.app" ]; then

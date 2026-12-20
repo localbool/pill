@@ -167,16 +167,31 @@ done
 for dll in krun.dll libkrunfw.dll; do
   [ ! -f "$stage/$top/$dll" ] || chmod 0755 "$stage/$top/$dll"
 done
-# PillNode.app: every file in Contents/MacOS and Contents/Helpers is a
+# PillNode.app: every file right in Contents/MacOS and Contents/Helpers is a
 # program (check-macos-app.sh refuses anything else in MacOS), and the dylibs
-# in Contents/Frameworks are loaded as programs are: all 0755, found rather
-# than listed, so a helper the app gains later is never packed 0644 (as
-# pill-zoho-cliq once was, and failed with Permission denied once unpacked).
+# right in Contents/Frameworks are loaded as programs are: all 0755, found
+# rather than listed, so a helper the app gains later is never packed 0644
+# (as pill-zoho-cliq once was, and failed with Permission denied once
+# unpacked). The top of each folder alone: what a folder there holds (a
+# nested app's Info.plist, a framework's resources) is no program for being
+# there. Below that, a file is 0755 when it is Mach-O code (a nested app's
+# executable, a framework's binary), read by its first four bytes as
+# check-macos-app.sh reads them, and 0644 otherwise.
+macho() { # file
+  local magic
+  magic="$(od -An -tx1 -N4 "$1" 2>/dev/null | tr -d ' \n')"
+  case "$magic" in cffaedfe | cefaedfe | feedfacf | feedface | cafebabe | cafebabf | bebafeca | bfbafeca) return 0 ;; *) return 1 ;; esac
+}
 app_contents="$stage/$top/PillNode.app/Contents"
-for d in MacOS Helpers; do
-  [ ! -d "$app_contents/$d" ] || find "$app_contents/$d" -type f -exec chmod 0755 {} +
-done
-[ ! -d "$app_contents/Frameworks" ] || find "$app_contents/Frameworks" -type f -name '*.dylib' -exec chmod 0755 {} +
+if [ -d "$app_contents" ]; then
+  for d in MacOS Helpers; do
+    [ ! -d "$app_contents/$d" ] || find "$app_contents/$d" -mindepth 1 -maxdepth 1 -type f -exec chmod 0755 {} +
+  done
+  [ ! -d "$app_contents/Frameworks" ] || find "$app_contents/Frameworks" -mindepth 1 -maxdepth 1 -type f -name '*.dylib' -exec chmod 0755 {} +
+  while IFS= read -r -d '' f; do
+    if macho "$f"; then chmod 0755 "$f"; fi
+  done < <(find "$app_contents" -type f -print0)
+fi
 
 mkdir -p "$out_dir"
 out="$(cd "$out_dir" && pwd)/$top.tar.gz"
