@@ -3036,7 +3036,11 @@ pub(crate) fn dismiss_match(ctx: &mut Ctx, a: &RequestDismissMatch) -> R<Output>
 
 /// A released sender's held file, fetched where their assistant runs, put
 /// on their conversation: on the message it came with while that waits
-/// for a turn, else as a message of its own.
+/// for a turn (its line saying the file is not opened taken away), else as
+/// a message of its own, steered into a turn that runs and may take it.
+/// One that waits but a turn is taking already (`Thread::may_take`) is the
+/// turn's as it was: the file comes as a message of its own. Nothing for a
+/// quiet contact (auto-reply off), whose messages reach no conversation.
 pub(crate) fn attached(ctx: &mut Ctx, a: &AssistantAttached) -> R<Output> {
     let request: AssistantRequest = ctx.need(a.request.as_str())?;
     let Some(contact) = request.contact.clone() else {
@@ -3075,7 +3079,10 @@ pub(crate) fn attached(ctx: &mut Ctx, a: &AssistantAttached) -> R<Output> {
         return Ok(Output::Skipped { reason: "it is there already".into() });
     }
     let id = held_queued_id(&request.id, &a.message);
-    match row.queued.iter_mut().find(|m| m.id == id) {
+    // A turn taking it now has its words as they were: never changed under
+    // it, nor a file it was not given.
+    let taking = row.may_take() == Some(id.as_str());
+    match row.queued.iter_mut().find(|m| m.id == id).filter(|_| !taking) {
         Some(message) => {
             message.attachments.push(a.attachment.clone());
             // Opened now: its words no longer say it is not.

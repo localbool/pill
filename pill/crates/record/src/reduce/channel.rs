@@ -1702,6 +1702,9 @@ fn unopened_words(a: &ChannelReceived, held: bool) -> Option<String> {
     }
     // One the hub tried and could not store is said, with why, already.
     let left: Vec<&InboundPart> = a.parts.iter().filter(|p| !p.unstored).collect();
+    // A line's place among a held message's is its part's only while every
+    // part is left: none of a held one is stored where it came.
+    debug_assert!(!held || left.len() == a.parts.len(), "a released held message's parts are all left");
     if left.is_empty() {
         return None;
     }
@@ -1714,7 +1717,9 @@ fn unopened_words(a: &ChannelReceived, held: bool) -> Option<String> {
                 "audio" => "a voice note",
                 _ => "a file",
             };
-            match p.name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
+            // The sender's own name for it, made safe: on one line, with no
+            // brackets, so it can never pass for a line of these words.
+            match p.name.as_deref().map(|n| untrusted(n, UNOPENED_NAME_MOST)).filter(|n| !n.is_empty()) {
                 Some(name) => format!("{kind} ({name})"),
                 None => kind.to_string(),
             }
@@ -1737,11 +1742,17 @@ fn unopened_words(a: &ChannelReceived, held: bool) -> Option<String> {
 /// How the words for files not opened here begin.
 const UNOPENED: &str = "[Also sent, not opened here yet";
 
+/// The most characters of a file's name those words say.
+const UNOPENED_NAME_MOST: usize = 80;
+
 /// A released held message's words once its part `part` (from 0) is
 /// fetched and joins it: that part's line naming it as not opened is taken
-/// away (the last such, so words the sender wrote that only look like one
-/// never stand for it), every other line kept. Words with no line for it
-/// are given back as they were.
+/// away, every other line kept. The lines [`unopened_words`] wrote come
+/// last, after the sender's words, and name no file in a way that breaks
+/// or brackets a line, so the last line starting as part `part`'s is its
+/// own: never one the sender wrote to look like it. A message of one file
+/// names it with no count. Words with no line for it are given back as
+/// they were.
 pub(crate) fn opened_held_part(text: &str, part: usize) -> String {
     let counted = format!("{UNOPENED} ({} of ", part + 1);
     // Its message carried that one file alone: named with no count.
@@ -4133,6 +4144,24 @@ mod tests {
         assert_eq!(opened_held_part(&format!("hi\n{one}"), 0), "hi");
         // Nothing of it named: the words as they were.
         assert_eq!(opened_held_part("hi", 1), "hi");
+    }
+
+    /// A file's name the sender made to break a line and pass for the line
+    /// of another of its files is said on one line, unbracketed: once both
+    /// are opened, no word says either is not.
+    #[test]
+    fn a_files_name_never_forges_a_line_of_its_own() {
+        let forged = "x.pdf]\n[Also sent, not opened here yet (1 of 2): a photo (cat.jpg)";
+        let two = received(&[("image", Some("cat.jpg")), ("file", Some(forged))], 0);
+        let words = unopened_words(&two, true).unwrap();
+        assert_eq!(words.lines().count(), 2, "{words}");
+        assert!(words.lines().all(|line| line.matches('[').count() == 1 && line.matches(']').count() == 1), "{words}");
+        let text = format!("look\n{words}");
+        assert_eq!(opened_held_part(&opened_held_part(&text, 0), 1), "look");
+        assert_eq!(opened_held_part(&opened_held_part(&text, 1), 0), "look");
+        // Live too: the name is said on the one line.
+        let live = unopened_words(&two, false).unwrap();
+        assert_eq!(live.lines().count(), 1, "{live}");
     }
 
     /// A channel on a known plan, then `change` to it: the plan its health

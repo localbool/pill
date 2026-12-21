@@ -3910,6 +3910,66 @@ fn a_released_file_of_a_contact_gone_quiet_starts_nothing() {
     assert_eq!((after.state, after.turn), (before.state, before.turn), "no turn started");
 }
 
+/// A released message still waiting when its sender goes quiet: a file
+/// of it fetched then is skipped, and the message stays as it was.
+#[test]
+fn a_released_file_of_a_contact_gone_quiet_leaves_their_waiting_message_alone() {
+    let mut s = setup();
+    let (req, sara, held) = released_with_two_files(&mut s);
+    let waiting = queued_text(&s, &sara, &held);
+    let quiet = Capabilities { auto_reply: false, ..Capabilities::preset(Tier::Trusted).unwrap() };
+    s.w.ok(s.w.member(), Command::AssistantContactSetTier(ContactSetTier { contact: sara.clone(), access: AccessChoice { tier: Tier::Custom, caps: Some(quiet), seed: None } }));
+    let cat = fetched(&s, "att_01ARZ3NDEKTSV4RRFFQ69G5FB2", "cat.jpg", "image/jpeg", AttachmentClass::Image);
+    let applied = s.w.hub(Command::HubAssistantAttached(AssistantAttached { request: req, message: "m1".into(), part: 0, attachment: cat })).unwrap();
+    assert!(matches!(applied.output, Output::Skipped { .. }), "{:?}", applied.output);
+    assert_eq!(queued_text(&s, &sara, &held), waiting, "its words and files untouched");
+    assert_eq!(conversation(&s.w, &sara).queued.len(), 1);
+}
+
+/// A released message a turn is taking (asked for, the message it takes
+/// not said yet): a file of it fetched then never changes it under the
+/// turn. It waits as a message of its own, behind it.
+#[test]
+fn a_released_file_never_changes_the_message_a_wanted_turn_takes() {
+    let mut s = setup();
+    let (req, sara, held) = released_with_two_files(&mut s);
+    let waiting = queued_text(&s, &sara, &held);
+    let t = conversation(&s.w, &sara);
+    s.w.hub(Command::HubTurnWanted(TurnWanted { thread: t.id.clone(), person_waiting: true, move_up_only_if_queued: false })).unwrap();
+    assert_eq!(conversation(&s.w, &sara).may_take(), Some(held.as_str()), "the turn takes it");
+    let cat = fetched(&s, "att_01ARZ3NDEKTSV4RRFFQ69G5FB2", "cat.jpg", "image/jpeg", AttachmentClass::Image);
+    let applied = s.w.hub(Command::HubAssistantAttached(AssistantAttached { request: req, message: "m1".into(), part: 0, attachment: cat.clone() })).unwrap();
+    assert!(events_of(&applied.events, EventKind::ThreadSteered).is_empty(), "its own message still waits");
+    assert_eq!(queued_text(&s, &sara, &held), waiting, "never changed under the turn");
+    let queued = conversation(&s.w, &sara).queued;
+    assert_eq!(queued.len(), 2);
+    assert_eq!(queued[1].id, format!("{held}:0"));
+    assert_eq!(queued[1].attachments, vec![cat]);
+    assert!(queued[1].text.contains("has been opened: cat.jpg"), "{}", queued[1].text);
+}
+
+/// A released message a started turn says it takes, not yet sent to it: a
+/// file of it fetched then is steered into that turn, the message as the
+/// turn was given it.
+#[test]
+fn a_released_file_steers_the_turn_that_took_its_message() {
+    let mut s = setup();
+    let (req, sara, held) = released_with_two_files(&mut s);
+    let waiting = queued_text(&s, &sara, &held);
+    let t = conversation(&s.w, &sara);
+    s.w.hub(Command::HubTurnWanted(TurnWanted { thread: t.id.clone(), person_waiting: true, move_up_only_if_queued: false })).unwrap();
+    let turn = conversation(&s.w, &sara).turn.expect("a turn, running");
+    s.w.hub(Command::HubTurnStarted(TurnStart { thread: t.id.clone(), turn, node: None, harness: None, model: None, after: None, place: None, message: Some(held.clone()), sandbox_provider: None, sandbox_workspace: None })).unwrap();
+    let cat = fetched(&s, "att_01ARZ3NDEKTSV4RRFFQ69G5FB2", "cat.jpg", "image/jpeg", AttachmentClass::Image);
+    let applied = s.w.hub(Command::HubAssistantAttached(AssistantAttached { request: req, message: "m1".into(), part: 0, attachment: cat.clone() })).unwrap();
+    let steered = events_of(&applied.events, EventKind::ThreadSteered);
+    assert_eq!(steered.len(), 1, "{:?}", applied.events);
+    assert!(steered[0].detail["text"].as_str().unwrap().contains("has been opened: cat.jpg"));
+    assert_eq!(steered[0].detail["attachments"], serde_json::json!([cat]));
+    assert_eq!(queued_text(&s, &sara, &held), waiting, "never changed under the turn");
+    assert_eq!(conversation(&s.w, &sara).queued.len(), 1);
+}
+
 /// A held file fetched once its message was taken by a turn that still
 /// runs: that turn takes it at once, steered in from the line, as theirs.
 /// With no turn running it waits in the queue as a message of its own.
