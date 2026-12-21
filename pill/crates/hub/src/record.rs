@@ -843,7 +843,33 @@ struct Queued {
 enum Reply {
     Wait(oneshot::Sender<Result<Applied, Rejected>>),
     WaitCancellable(oneshot::Sender<Option<Result<Applied, Rejected>>>),
-    Detached(String),
+    Detached(Box<Detached>),
+}
+
+/// What a command handed off unwaited keeps until it is done: the words its
+/// failure is logged under, and its id's place among those pending. Boxed in
+/// its [`Reply`], so every other queued job stays small.
+struct Detached {
+    on_err: String,
+    _pending: Pending,
+}
+
+/// The ids of the commands handed off unwaited ([`Record::hub_detached`])
+/// and not yet done: one sent again before the first is done is the same
+/// write, and is not queued twice.
+type PendingIds = Arc<Mutex<std::collections::HashSet<String>>>;
+
+/// A detached command's id among those pending until it is done, or let go
+/// unapplied (a stopped writer, a dropped job).
+struct Pending {
+    id: String,
+    ids: PendingIds,
+}
+
+impl Drop for Pending {
+    fn drop(&mut self) {
+        self.ids.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&self.id);
+    }
 }
 
 impl Reply {
@@ -855,9 +881,9 @@ impl Reply {
             Reply::WaitCancellable(done) => {
                 let _ = done.send(Some(result));
             }
-            Reply::Detached(on_err) => {
+            Reply::Detached(detached) => {
                 if let Err(err) = result {
-                    eprintln!("pill-hub: {on_err}: {err:?}");
+                    eprintln!("pill-hub: {}: {err:?}", detached.on_err);
                 }
             }
         }
@@ -1040,6 +1066,8 @@ pub struct Record {
     fast_read_depth: Arc<AtomicUsize>,
     /// Commands handed to the writer and not yet taken by it.
     write_depth: Arc<AtomicUsize>,
+    /// The ids of detached commands not yet done ([`Pending`]).
+    detached: PendingIds,
     /// How many readers it opened ([`readers_for`]).
     readers: usize,
     /// How many short-read readers it opened ([`fast_readers_for`]).
@@ -1278,6 +1306,7 @@ impl Record {
             read_depth: Arc::default(),
             fast_read_depth: Arc::default(),
             write_depth: Arc::default(),
+            detached: Arc::default(),
             readers,
             fast_readers,
             runner_health,
@@ -1338,6 +1367,7 @@ impl Record {
             read_depth: Arc::default(),
             fast_read_depth: Arc::default(),
             write_depth: Arc::default(),
+            detached: Arc::default(),
             readers: 1,
             fast_readers: 0,
             runner_health: Arc::default(),
@@ -1652,19 +1682,32 @@ impl Record {
     /// or waited on after it (the caller's next command, a [`Record::barrier`]
     /// or a freeze) comes after it in the writer's queue. Its events are
     /// told as any command's are; a refusal, a freeze or a stopped writer
-    /// is only logged, as `pill-hub: {on_err}: ...`. Never for a demotion,
-    /// whose caller must see it done ([`Record::apply`]).
+    /// is only logged, as `pill-hub: {on_err}: ...`. One sent again under
+    /// the id of one still pending is the same write, already queued: it is
+    /// dropped, and never counts twice against the writer's queue. Never
+    /// for a demotion, whose caller must see it done ([`Record::apply`]).
     pub fn hub_detached(&self, id: impl Into<String>, command: Command, on_err: impl Into<String>) {
         debug_assert!(!matches!(command, Command::HubDemoted(_)), "a demotion is applied and waited on");
-        let on_err = on_err.into();
+        let (id, on_err) = (id.into(), on_err.into());
         if self.frozen.load(std::sync::atomic::Ordering::SeqCst) && !thaws(&command) {
             eprintln!("pill-hub: {on_err}: {:?}", self.frozen_out());
             return;
         }
+        // The pending ids held until it is in the writer's queue: one of the
+        // same id sent meanwhile finds it there, never merely about to be.
+        let mut ids = self.detached.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !ids.insert(id.clone()) {
+            return;
+        }
+        let pending = Pending { id: id.clone(), ids: self.detached.clone() };
         // Counted in the writer's queue, but in no call's timing.
         let queued = Queued { op: None, start: None, _depth: Depth::enter(&self.write_depth), at: Instant::now(), cancelled: None };
-        if let Err(std_mpsc::SendError(Job::Apply(_, Reply::Detached(on_err), ..))) = self.queue_apply(Envelope::new(id, Actor::Hub, command), Reply::Detached(on_err), queued, false) {
-            eprintln!("pill-hub: {on_err}: the record's writer has stopped");
+        let sent = self.queue_apply(Envelope::new(id, Actor::Hub, command), Reply::Detached(Box::new(Detached { on_err, _pending: pending })), queued, false);
+        // Let go before a job the writer could not take is dropped: its
+        // pending id takes the lock again to leave.
+        drop(ids);
+        if let Err(std_mpsc::SendError(Job::Apply(_, Reply::Detached(detached), ..))) = sent {
+            eprintln!("pill-hub: {}: the record's writer has stopped", detached.on_err);
         }
     }
 
@@ -2819,10 +2862,13 @@ mod tests {
 
     /// A command handed off unwaited (`hub_detached`) to a writer that has
     /// stopped, or while the record is frozen, is only logged: nothing
-    /// panics, and nothing is left counted in the writer's queue.
-    #[test]
-    fn a_detached_command_the_writer_cannot_take_is_counted_out() {
-        let record = Record::stopped();
+    /// panics, and nothing is left counted in the writer's queue nor
+    /// pending. Frozen, it is never queued at all: with a live writer held,
+    /// a frozen one leaves the queue empty where the same one thawed waits
+    /// counted in it until taken. One sent again while the first is
+    /// pending is the same write, counted once.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_detached_command_the_writer_cannot_take_is_counted_out() {
         let observed = || {
             Command::HubJobObserved(pill_proto::command::JobObserved {
                 job: pill_proto::JobId::parse("job_01JD0000000000000000000001").unwrap(),
@@ -2830,11 +2876,58 @@ mod tests {
                 turn: None,
             })
         };
-        record.hub_detached("job-observed:stopped", observed(), "a read could not be noted");
-        assert_eq!(record.write_queue_depth(), 0, "the writer has stopped: not left counted");
+        let pending = |record: &Record| record.detached.lock().unwrap().len();
+        let stopped = Record::stopped();
+        stopped.hub_detached("job-observed:stopped", observed(), "a read could not be noted");
+        assert_eq!(stopped.write_queue_depth(), 0, "the writer has stopped: not left counted");
+        assert_eq!(pending(&stopped), 0, "the writer has stopped: not left pending");
+
+        // A live record, its one writer held inside an index write.
+        let dir = std::env::temp_dir().join(format!("pill-hub-detached-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let clock = Arc::new(crate::clock::ManualClock::at(1_000));
+        let path = dir.join("record.db");
+        init(&path, "A workspace", "Its owner", clock.as_ref()).unwrap();
+        let record = open_at(&dir, &path, clock);
+        let (inside, mut entered) = mpsc::unbounded_channel::<()>();
+        let (go, gate) = std_mpsc::channel::<()>();
+        let held = record.clone();
+        let hold = tokio::spawn(async move {
+            held.maintain(move |_| {
+                let _ = inside.send(());
+                let _ = gate.recv();
+                Ok(())
+            })
+            .await
+            .unwrap();
+        });
+        tokio::time::timeout(Duration::from_secs(10), entered.recv()).await.ok().flatten().expect("the writer held");
+
         record.frozen.store(true, Ordering::SeqCst);
         record.hub_detached("job-observed:frozen", observed(), "a read could not be noted");
-        assert_eq!(record.write_queue_depth(), 0, "frozen: never queued");
+        assert_eq!(record.write_queue_depth(), 0, "frozen: never queued, though the writer would have left it counted");
+        assert_eq!(pending(&record), 0, "frozen: never pending");
+        record.frozen.store(false, Ordering::SeqCst);
+
+        // Thawed, the same hand-off waits counted behind the held writer:
+        // the freeze, not the writer, kept the frozen one out.
+        record.hub_detached("job-observed:thawed", observed(), "a read could not be noted");
+        assert_eq!(record.write_queue_depth(), 1, "thawed: queued behind the held writer");
+        record.hub_detached("job-observed:thawed", observed(), "a read could not be noted");
+        assert_eq!(record.write_queue_depth(), 1, "the same write pending: not queued twice");
+        assert_eq!(pending(&record), 1);
+
+        go.send(()).unwrap();
+        hold.await.unwrap();
+        record.barrier().await;
+        assert_eq!(record.write_queue_depth(), 0, "taken by the writer once let go");
+        assert_eq!(pending(&record), 0, "done: no longer pending");
+        record.hub_detached("job-observed:thawed", observed(), "a read could not be noted");
+        record.barrier().await;
+        assert_eq!((record.write_queue_depth(), pending(&record)), (0, 0), "sent again once done: taken afresh");
+        drop(record);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The bulk reads never take every shared reader but where there is one

@@ -1362,7 +1362,8 @@ async fn read_bounded(record: &Record, with: &ReadWith<'_>, actor: &Actor, threa
                         _ => {}
                     }
                     let sight = sight_among_bounded(store, &caller, named)?;
-                    let observe = job.state.ended() && store.job_end_waits(&job, &caller.id)?;
+                    // Best effort, as [`job_output_read`]'s is.
+                    let observe = job.state.ended() && store.job_end_waits(&job, &caller.id).unwrap_or(true);
                     let stopper_seen = match &job.stopped_by {
                         Some(by) => stopper_seen_in(store, &sight, by)?,
                         None => false,
@@ -3063,12 +3064,14 @@ async fn job_output_read(record: &Record, sight: &Sight, asked: &pill_proto::rea
     let seer = sight.clone();
     // With the job, whether its end still waits on the caller: once
     // it does not, nothing can make it wait again, and a read of it
-    // has nothing to note.
+    // has nothing to note. Best effort: a caller's row or wakes that
+    // cannot be read never fail the read, and are taken as waiting
+    // (noting a read twice changes nothing).
     let found = record
         .read(move |store| {
             let Some(job) = store.find::<pill_proto::Job>(of.as_str())? else { return Ok(None) };
             let observe = match &reader {
-                Some(thread) if job.state.ended() => store.job_end_waits(&job, thread)?,
+                Some(thread) if job.state.ended() => store.job_end_waits(&job, thread).unwrap_or(true),
                 _ => false,
             };
             let stopper_seen = match &job.stopped_by {
@@ -3171,12 +3174,10 @@ async fn job_output_answer(
     // read never fails on it, nor waits for the writer; the note is
     // queued before the read answers, so the caller's next command
     // comes after it. Read while it runs, or once let go, nothing is.
-    if observe {
-        if let Some(caller) = caller {
-            let id = format!("job-observed:{}:{caller}", job.id);
-            let observed = pill_proto::Command::HubJobObserved(pill_proto::command::JobObserved { job: job.id.clone(), thread: caller, turn: None });
-            record.hub_detached(id, observed, format!("job {}'s read could not be noted", job.id));
-        }
+    if let (true, Some(caller)) = (observe, caller) {
+        let id = format!("job-observed:{}:{caller}", job.id);
+        let observed = pill_proto::Command::HubJobObserved(pill_proto::command::JobObserved { job: job.id.clone(), thread: caller, turn: None });
+        record.hub_detached(id, observed, format!("job {}'s read could not be noted", job.id));
     }
     Ok(out)
 }
