@@ -2859,6 +2859,7 @@ impl Fleet {
                     return None;
                 }
                 pill_watchdog::clean_stale_warm(&data);
+                let dir = warm_dir_free(&data, &version)?;
                 let files = warm_candidates(&data, warm_snapshot_min_bytes());
                 if files.is_empty() {
                     return None;
@@ -2875,8 +2876,10 @@ impl Fleet {
                     );
                     return None;
                 }
-                let dir = pill_watchdog::warm_dir(&data, &version);
-                pill_watchdog::make_private_dir(&dir).ok()?;
+                if let Err(err) = pill_watchdog::make_new_private_dir(&dir) {
+                    eprintln!("pill-hub: no warm snapshot: {}: {err}", dir.display());
+                    return None;
+                }
                 Some((dir, files))
             })
             .await
@@ -3709,16 +3712,38 @@ pub fn warm_candidates(data: &Path, min_bytes: u64) -> Vec<(PathBuf, u64)> {
     found
 }
 
+/// The warm folder for `version`, if nothing is left at its name once
+/// stale ones were swept ([`pill_watchdog::clean_stale_warm`]): one the
+/// sweep refused (a mount point, a folder holding `data`) is never written
+/// into, nor any database copied there, or every sweep after would refuse
+/// those copies too. None (with a word) when something is there.
+fn warm_dir_free(data: &Path, version: &str) -> Option<PathBuf> {
+    let dir = pill_watchdog::warm_dir(data, version);
+    match std::fs::symlink_metadata(&dir) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Some(dir),
+        Ok(_) => {
+            eprintln!("pill-hub: no warm snapshot: {} was left where it is by the sweep, never written into", dir.display());
+            None
+        }
+        Err(err) => {
+            eprintln!("pill-hub: no warm snapshot: {}: {err}", dir.display());
+            None
+        }
+    }
+}
+
 /// The hub's own read-only descriptors of its live SQLite databases, each
 /// kept open until the hub exits: the ones a warm snapshot copies
 /// ([`open_live_readonly`]) and the ones an export tells from its other
 /// files (`mobility::is_sqlite`, by [`open_live_readonly_if`]), by device
 /// and inode, and in `extra` every other descriptor opened meanwhile that
 /// may be of a database (one a path raced to a file kept already, one
-/// `fstat` failed on). Only databases are kept: a regular file `keep` says
-/// is not one (or could not read, saying so) is closed again, and so is
-/// anything not a regular file (a fifo, a folder), never one the hub holds
-/// a SQLite lock on.
+/// `fstat` failed on). Only databases are kept: a regular file `keep`
+/// answers false for (not a database: shorter than a header, say) is closed
+/// again, and so is anything not a regular file (a fifo, a folder), never
+/// one the hub holds a SQLite lock on. One whose read failed is kept
+/// (`mobility::is_sqlite` answers true for it, so as never to close a
+/// database's).
 struct LiveReadFiles {
     by_inode: std::collections::HashMap<(u64, u64), Arc<std::fs::File>>,
     // Never closed on Unix (a descriptor dropped drops the process's
@@ -3809,7 +3834,7 @@ pub(crate) fn open_live_readonly_if(path: &Path, keep: impl FnOnce(&std::fs::Fil
 
 #[cfg(unix)]
 pub(crate) fn open_live_readonly_if(path: &Path, keep: impl FnOnce(&std::fs::File) -> bool) -> std::io::Result<Option<Arc<std::fs::File>>> {
-    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    use std::os::unix::fs::MetadataExt;
     let not_regular = || std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("{} is not a regular file", path.display()));
     let mut kept = LIVE_READ_FILES
         .get_or_init(|| Mutex::new(LiveReadFiles { by_inode: std::collections::HashMap::new(), extra: Vec::new() }))
@@ -3822,24 +3847,16 @@ pub(crate) fn open_live_readonly_if(path: &Path, keep: impl FnOnce(&std::fs::Fil
     if !meta.is_file() {
         return Err(not_regular());
     }
-    let file = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(path)?;
-    let opened = match file.metadata() {
-        Ok(opened) => opened,
-        Err(err) => {
+    let (file, actual) = match open_regular_nonblocking(path)? {
+        (file, Ok(actual)) => (file, actual),
+        (file, Err(err)) => {
             kept.extra.push(file);
             return Err(err);
         }
     };
-    let actual = (opened.dev(), opened.ino());
     if let Some(existing) = kept.by_inode.get(&actual).map(Arc::clone) {
         kept.extra.push(file);
         return Ok(keep(&existing).then_some(existing));
-    }
-    // Swapped in since the `stat`: not a database the hub holds a lock on
-    // (every one it reads is a regular file), so closing it drops none.
-    if !opened.is_file() {
-        drop(file);
-        return Err(not_regular());
     }
     if !keep(&file) {
         drop(file);
@@ -3848,6 +3865,27 @@ pub(crate) fn open_live_readonly_if(path: &Path, keep: impl FnOnce(&std::fs::Fil
     let file = Arc::new(file);
     kept.by_inode.insert(actual, Arc::clone(&file));
     Ok(Some(file))
+}
+
+/// Opens `path` read-only and `O_NONBLOCK` (a fifo never holds the open
+/// waiting for a writer), then `fstat`s what was opened: anything not a
+/// regular file (swapped in since a `stat`) is closed again and refused
+/// (`InvalidInput`): not a database the hub holds a lock on (every one it
+/// reads is a regular file), so closing it drops none. Answers the
+/// descriptor and its device and inode, or the descriptor and the error
+/// `fstat` gave (one never closed: it may be a database's).
+#[cfg(unix)]
+fn open_regular_nonblocking(path: &Path) -> std::io::Result<(std::fs::File, std::io::Result<(u64, u64)>)> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let file = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(path)?;
+    match file.metadata() {
+        Ok(opened) if !opened.is_file() => {
+            drop(file);
+            Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("{} is not a regular file", path.display())))
+        }
+        Ok(opened) => Ok((file, Ok((opened.dev(), opened.ino())))),
+        Err(err) => Ok((file, Err(err))),
+    }
 }
 
 /// Whether the hub keeps a descriptor of `path`'s file
@@ -8565,6 +8603,51 @@ pub(crate) mod tests {
         std::fs::write(&db, b"SQLite format 3\0 and the rest").unwrap();
         assert!(open_live_readonly(&db).is_ok() && live_read_file_kept(&db), "a regular file is still kept");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    /// A fifo swapped in after the `stat` (here: opened with no `stat`
+    /// first) never holds the open waiting for a writer (`O_NONBLOCK`), and
+    /// is refused by the `fstat` of what was opened, its descriptor closed
+    /// again; a regular file is answered with its device and inode.
+    #[test]
+    fn opening_a_fifo_swapped_in_never_waits_and_is_refused_after_the_open() {
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::fs::MetadataExt;
+        let dir = scratch("live-fifo-open");
+        let fifo = dir.join("record.db");
+        let name = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0, "{}", std::io::Error::last_os_error());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let at = fifo.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(open_regular_nonblocking(&at).map(|(_, id)| id.is_ok()).map_err(|e| e.kind()));
+        });
+        let said = rx.recv_timeout(Duration::from_secs(10)).expect("the open never waits for a writer");
+        assert_eq!(said, Err(std::io::ErrorKind::InvalidInput), "refused by the fstat after the open");
+        let db = dir.join("real.db");
+        std::fs::write(&db, b"SQLite format 3\0").unwrap();
+        let meta = std::fs::metadata(&db).unwrap();
+        let (_, id) = open_regular_nonblocking(&db).unwrap();
+        assert_eq!(id.unwrap(), (meta.dev(), meta.ino()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    /// Something left at the warm folder's name once stale ones were swept
+    /// (a folder the sweep refused) is never written into: no warm snapshot
+    /// is made; with nothing there, the folder is the one to make.
+    #[test]
+    fn a_warm_folder_left_by_the_sweep_is_never_written_into() {
+        let data = scratch("warm-left");
+        let dir = pill_watchdog::warm_dir(&data, "0.2.0");
+        assert_eq!(warm_dir_free(&data, "v0.2.0"), Some(dir.clone()));
+        std::fs::create_dir_all(dir.join("inner")).unwrap();
+        assert_eq!(warm_dir_free(&data, "0.2.0"), None, "a folder left there");
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::os::unix::fs::symlink(&data, &dir).unwrap();
+        assert_eq!(warm_dir_free(&data, "0.2.0"), None, "a link left there");
+        let _ = std::fs::remove_dir_all(&data);
     }
 
     /// Set only for [`a_lock_probe_in_a_process_of_its_own`], run by

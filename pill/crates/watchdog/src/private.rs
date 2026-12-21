@@ -41,6 +41,24 @@ pub fn make_dir(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Makes the folder `path`, its owner's alone, in one that is there: never
+/// one there already, nor what a link there names (`AlreadyExists`).
+pub fn make_new_dir(path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        fs::DirBuilder::new().mode(0o700).create(path)
+    }
+    #[cfg(not(unix))]
+    {
+        fs::create_dir(path)?;
+        if let Err(err) = tighten_dir(path) {
+            eprintln!("pill-watchdog: {} could not be made its owner's alone: {err}", path.display());
+        }
+        Ok(())
+    }
+}
+
 /// Takes others' access from the folder `path`. A link is left as it is:
 /// the folder it names is someone's to share as they mean to, and what is
 /// made in it here is private by itself.
@@ -270,6 +288,29 @@ mod tests {
 
     fn read(path: impl AsRef<Path>) -> String {
         fs::read_to_string(path).unwrap()
+    }
+
+    /// A folder made anew is its owner's alone, and never one there already
+    /// nor what a link there names: each is refused and left as it was.
+    #[cfg(unix)]
+    #[test]
+    fn a_new_folder_is_its_owners_alone_and_never_one_there_already() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("new-dir");
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        make_new_dir(&dir.join("new")).unwrap();
+        assert_eq!(mode(&dir.join("new")), 0o700);
+        let there = dir.join("there");
+        fs::create_dir(&there).unwrap();
+        fs::set_permissions(&there, fs::Permissions::from_mode(0o755)).unwrap();
+        std::os::unix::fs::symlink(&there, dir.join("link")).unwrap();
+        std::os::unix::fs::symlink(dir.join("nowhere"), dir.join("dangling")).unwrap();
+        for name in ["there", "link", "dangling"] {
+            assert_eq!(make_new_dir(&dir.join(name)).unwrap_err().kind(), io::ErrorKind::AlreadyExists, "{name}");
+        }
+        assert_eq!(mode(&there), 0o755, "left as it was");
+        assert!(!dir.join("nowhere").exists());
+        let _ = fs::remove_dir_all(&dir);
     }
 
     /// Every file under `dir` that holds `what`.

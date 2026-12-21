@@ -170,7 +170,7 @@ use serde_json::{json, Value};
 mod windows;
 mod private;
 
-pub use private::{make_dir as make_private_dir, refresh_key_backups, KEYS_DB};
+pub use private::{make_dir as make_private_dir, make_new_dir as make_new_private_dir, refresh_key_backups, KEYS_DB};
 
 /// The hub's program in the install folder: `pill-hub`, `pill-hub.exe` on
 /// Windows.
@@ -1938,9 +1938,10 @@ fn discard_partial(backups: &Path, dir: &Path, name: &str) {
 }
 
 /// A name in `backups` to put `name` aside under before it is deleted:
-/// `.trash-<name>-<ms>`, with `-2`, `-3`, … when taken.
+/// `.trash-<name>-<ms>` (`.trash-<ms>` for one named `.trash-*` already,
+/// never nested), with `-2`, `-3`, … when taken.
 fn trash_path(backups: &Path, name: &str) -> PathBuf {
-    let base = format!(".trash-{name}-{}", now_ms());
+    let base = if name.starts_with(".trash-") { format!(".trash-{}", now_ms()) } else { format!(".trash-{name}-{}", now_ms()) };
     let mut path = backups.join(&base);
     let mut n = 1;
     while fs::symlink_metadata(&path).is_ok() {
@@ -2059,11 +2060,14 @@ fn discard(data: &Path, old: &Backup) {
 /// cannot be renamed aside, nor a folder holding `data`
 /// ([`remove_folder_aside`]).
 fn sweep_aside(data: &Path, stale: impl Fn(&fs::DirEntry) -> bool) {
-    for entry in fs::read_dir(data.join("backups")).into_iter().flatten().flatten() {
+    let backups = data.join("backups");
+    // Listed whole first: each `.trash-*` is renamed aside again as it goes.
+    let entries: Vec<fs::DirEntry> = fs::read_dir(&backups).into_iter().flatten().flatten().collect();
+    for entry in entries {
         let name = entry.file_name().to_string_lossy().into_owned();
         if name.starts_with(".trash-") || (is_warm_name(&name) && stale(&entry)) {
             if let Err(err) = remove_folder_aside(&entry.path(), &[data]) {
-                eprintln!("pill-watchdog: {err}");
+                eprintln!("pill-watchdog: the stale {name} in {}: {err}", backups.display());
             }
         }
     }
@@ -2707,13 +2711,14 @@ pub fn clean_stale_warm(data: &Path) {
 /// aside for deleting) the one way the hub and the watchdog delete one,
 /// never a live database's: a link or a file there goes by its name (never
 /// what a link names); a folder is put aside in one rename first
-/// (`.trash-<name>-<ms>` beside it, unless named `.trash-*` already), then
-/// deleted. A folder that is a mount point (on another disk than the folder
-/// it is in), or one of `live` or a folder holding one (by device and
-/// inode, however reached), is refused and left as it is, before and after
-/// the rename; one that cannot be renamed aside (`EBUSY`: a mount point on
-/// the same disk) is left too, never deleted where it is. Only the folder
-/// itself is looked at, not what is in it. The error says what was left.
+/// (`.trash-<name>-<ms>` beside it; `.trash-<ms>` for one named `.trash-*`
+/// already, renamed again all the same), then deleted. A folder that is a
+/// mount point (on another disk than the folder it is in), or one of `live`
+/// or a folder holding one (by device and inode, however reached), is
+/// refused and left as it is, before and after the rename; one that cannot
+/// be renamed aside (`EBUSY`: a mount point on the same disk) is left too,
+/// never deleted where it is. Only the folder itself is looked at, not what
+/// is in it. The error says what was left.
 pub fn remove_folder_aside(dir: &Path, live: &[&Path]) -> std::io::Result<()> {
     match put_aside(dir, live, |from, to| fs::rename(from, to))? {
         Some(at) => delete_aside(&at, live),
@@ -2723,25 +2728,28 @@ pub fn remove_folder_aside(dir: &Path, live: &[&Path]) -> std::io::Result<()> {
 
 /// The first half of [`remove_folder_aside`], renaming with `rename`:
 /// answers where the folder is now, to be deleted ([`delete_aside`]), or
-/// `None` once nothing is left to delete (gone already, or a link or a
-/// file, deleted by its name).
+/// `None` once nothing is left to delete (gone already, before or by the
+/// rename, as another sweep makes it; or a link or a file, deleted by its
+/// name).
+///
+/// One named `.trash-*` already is renamed again too: a mount point on the
+/// same disk shares its device with the folder it is in, so only the
+/// rename (`EBUSY`) tells it, never [`kept_folder`].
 fn put_aside(path: &Path, live: &[&Path], rename: impl FnOnce(&Path, &Path) -> std::io::Result<()>) -> std::io::Result<Option<PathBuf>> {
     let meta = match fs::symlink_metadata(path) {
         Ok(meta) => meta,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(err) => return Err(err),
+        Err(err) => return Err(std::io::Error::new(err.kind(), format!("{}: {err}", path.display()))),
     };
     if !meta.is_dir() {
         return remove_name(path).map(|()| None);
     }
     refuse_kept(path, live)?;
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    if name.starts_with(".trash-") {
-        return Ok(Some(path.to_path_buf()));
-    }
     let trash = trash_path(path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new(".")), &name);
     match rename(path, &trash) {
         Ok(()) => Ok(Some(trash)),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(err) => Err(std::io::Error::new(err.kind(), format!("{} cannot be put aside ({err}): left as it is, never deleted where it is", path.display()))),
     }
 }
@@ -2753,7 +2761,7 @@ fn delete_aside(path: &Path, live: &[&Path]) -> std::io::Result<()> {
     let meta = match fs::symlink_metadata(path) {
         Ok(meta) => meta,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(err) => return Err(err),
+        Err(err) => return Err(std::io::Error::new(err.kind(), format!("{}: {err}", path.display()))),
     };
     if !meta.is_dir() {
         return remove_name(path);
@@ -8114,6 +8122,7 @@ mod tests {
         fs::create_dir_all(warm.join("inner")).unwrap();
         fs::write(warm.join("inner/record.db"), "mounted").unwrap();
         let err = put_aside(&warm, &[&data], |_, _| Err(std::io::Error::from_raw_os_error(libc::EBUSY))).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::ResourceBusy, "{err}");
         assert!(err.to_string().contains("left as it is"), "{err}");
         assert_eq!(fs::read_to_string(warm.join("inner/record.db")).unwrap(), "mounted");
         assert_eq!(names_in(&data.join("backups")), [".pre-0.2.0.warm"], "nothing put aside");
@@ -8122,11 +8131,48 @@ mod tests {
         let root_dev = fs::metadata("/").unwrap().dev();
         if let Some(mount) = ["/proc", "/dev", "/sys"].into_iter().map(Path::new).find(|p| fs::metadata(p).is_ok_and(|m| m.dev() != root_dev)) {
             assert_eq!(kept_folder(mount, &[]).as_deref(), Some("a mount point"), "{}", mount.display());
+            let err = put_aside(mount, &[], |_, _| panic!("a mount point is never renamed")).unwrap_err();
+            assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput, "{err}");
         }
         assert_eq!(kept_folder(&warm, &[&data]), None, "a warm folder of its own may go");
         assert!(kept_folder(&data.join("backups"), &[&data.join("backups/.pre-0.2.0.warm/inner")]).is_some(), "one holding a live folder");
         remove_folder_aside(&warm, &[&data]).unwrap();
         assert!(names_in(&data.join("backups")).is_empty(), "put aside, then deleted");
+        let _ = fs::remove_dir_all(&data);
+    }
+
+    #[cfg(unix)]
+    /// What was put aside before (`.trash-*`) is renamed aside again before
+    /// it is deleted, so a mount point on the same disk named so (`EBUSY`)
+    /// is left whole, never deleted through; one gone meanwhile (another
+    /// sweep took it) is nothing left to do, never an error.
+    #[test]
+    fn a_trash_folder_is_renamed_aside_again_and_left_whole_when_it_cannot_be() {
+        let data = scratch("trash-again");
+        let trash = data.join("backups/.trash-pre-0.1.0-5");
+        fs::create_dir_all(trash.join("inner")).unwrap();
+        fs::write(trash.join("inner/record.db"), "mounted").unwrap();
+        let mut tried = None;
+        let err = put_aside(&trash, &[&data], |from, to| {
+            tried = Some((from.to_path_buf(), to.to_path_buf()));
+            Err(std::io::Error::from_raw_os_error(libc::EBUSY))
+        })
+        .unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::ResourceBusy, "{err}");
+        let (from, to) = tried.expect("renamed aside again, never deleted where it is");
+        assert_eq!(from, trash);
+        let to = to.file_name().unwrap().to_string_lossy().into_owned();
+        assert!(to.starts_with(".trash-") && !to.starts_with(".trash-.trash-") && !to.contains("pre-0.1.0"), "a fresh name, never nested: {to}");
+        assert_eq!(fs::read_to_string(trash.join("inner/record.db")).unwrap(), "mounted");
+        assert_eq!(names_in(&data.join("backups")), [".trash-pre-0.1.0-5"]);
+
+        // Gone under the rename (another sweep's): nothing left to do.
+        assert!(put_aside(&trash, &[&data], |_, _| Err(std::io::Error::from(std::io::ErrorKind::NotFound))).unwrap().is_none());
+        // And gone before it: the same.
+        assert!(put_aside(&data.join("backups/.trash-gone"), &[&data], |_, _| panic!("nothing to rename")).unwrap().is_none());
+
+        remove_folder_aside(&trash, &[&data]).unwrap();
+        assert!(names_in(&data.join("backups")).is_empty(), "put aside again, then deleted");
         let _ = fs::remove_dir_all(&data);
     }
 
