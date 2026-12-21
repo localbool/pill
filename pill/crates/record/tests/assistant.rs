@@ -3800,9 +3800,114 @@ fn a_released_senders_files_are_named_then_attached_where_they_run() {
     let t = conversation(&s.w, &sara);
     let queued = t.queued.iter().find(|m| m.id == format!("held:{}:m1", req.id)).unwrap();
     assert_eq!(queued.attachments, vec![meta.clone()]);
+    // Opened now: its words no longer say it is not.
+    assert_eq!(queued.text, "look at this");
     // Kept anywhere but where she runs: refused.
     let elsewhere = AttachmentMeta { id: "att_01ARZ3NDEKTSV4RRFFQ69G5FAX".parse().unwrap(), runs_at: None, ..meta };
     assert!(s.w.hub(Command::HubAssistantAttached(AssistantAttached { request: req.id, message: "m1".into(), part: 0, attachment: elsewhere })).is_err());
+}
+
+/// A held message of Sara's with two files, released: its request, her
+/// contact and the id it waits under in her conversation.
+fn released_with_two_files(s: &mut Setup) -> (RequestId, ContactId, String) {
+    let mut r = ChannelReceived::text("imessage", at("phone", "+15550501"), "look at these", 1);
+    r.id = Some("m1".into());
+    r.parts = vec![
+        InboundPart { kind: "image".into(), media_ref: "https://cdn.example/a".into(), mime: Some("image/jpeg".into()), name: Some("cat.jpg".into()), size: Some(10), expires_at: None, unstored: false },
+        InboundPart { kind: "file".into(), media_ref: "https://cdn.example/b".into(), mime: Some("application/pdf".into()), name: Some("contract.pdf".into()), size: Some(20), expires_at: None, unstored: false },
+    ];
+    s.w.ok(Actor::Hub, Command::HubChannelReceived(r));
+    let req = requests(&s.w).remove(0);
+    let sara = approve(s, &req.id, Tier::Trusted, "Sara");
+    let held = format!("held:{}:m1", req.id);
+    (req.id, sara, held)
+}
+
+fn fetched(s: &Setup, id: &str, name: &str, mime: &str, class: AttachmentClass) -> AttachmentMeta {
+    AttachmentMeta { pages: None, encrypted: false,
+        id: id.parse().unwrap(),
+        sha256: "00".into(),
+        size: 10,
+        mime: mime.into(),
+        declared_mime: None,
+        name: name.into(),
+        class,
+        dims: None,
+        runs_at: Some(target(&s.place)),
+        path: format!("uploads/{name}"),
+        derivatives: Vec::new(),
+    }
+}
+
+fn queued_text(s: &Setup, sara: &ContactId, held: &str) -> (String, Vec<AttachmentMeta>) {
+    let t = conversation(&s.w, sara);
+    let m = t.queued.iter().find(|m| m.id == held).expect("still waiting under its id");
+    (m.text.clone(), m.attachments.clone())
+}
+
+/// A released message's files, each named on a line of its own as not
+/// opened yet, and each line taken away as its file is fetched and joins
+/// the message, in whatever order the hub fetches them.
+#[test]
+fn a_released_messages_fetched_files_leave_no_word_they_are_not_opened() {
+    let mut s = setup();
+    let (req, sara, held) = released_with_two_files(&mut s);
+    let (text, _) = queued_text(&s, &sara, &held);
+    assert_eq!(
+        text,
+        "look at these\n[Also sent, not opened here yet (1 of 2): a photo (cat.jpg)]\n[Also sent, not opened here yet (2 of 2): a file (contract.pdf)]"
+    );
+    // The second fetched first: only its own line goes.
+    let pdf = fetched(&s, "att_01ARZ3NDEKTSV4RRFFQ69G5FB1", "contract.pdf", "application/pdf", AttachmentClass::Pdf);
+    s.w.hub(Command::HubAssistantAttached(AssistantAttached { request: req.clone(), message: "m1".into(), part: 1, attachment: pdf.clone() })).unwrap();
+    let (text, attachments) = queued_text(&s, &sara, &held);
+    assert_eq!(text, "look at these\n[Also sent, not opened here yet (1 of 2): a photo (cat.jpg)]");
+    assert_eq!(attachments, vec![pdf.clone()]);
+    // Then the first: nothing left said as not opened.
+    let cat = fetched(&s, "att_01ARZ3NDEKTSV4RRFFQ69G5FB2", "cat.jpg", "image/jpeg", AttachmentClass::Image);
+    s.w.hub(Command::HubAssistantAttached(AssistantAttached { request: req, message: "m1".into(), part: 0, attachment: cat.clone() })).unwrap();
+    let (text, attachments) = queued_text(&s, &sara, &held);
+    assert_eq!(text, "look at these");
+    assert_eq!(attachments, vec![pdf, cat]);
+}
+
+/// A file the hub could not fetch on release is never told to the record:
+/// its line still says it is not opened, while the one fetched beside it
+/// says nothing more.
+#[test]
+fn a_released_file_not_fetched_is_still_named_as_not_opened() {
+    let mut s = setup();
+    let (req, sara, held) = released_with_two_files(&mut s);
+    let cat = fetched(&s, "att_01ARZ3NDEKTSV4RRFFQ69G5FB2", "cat.jpg", "image/jpeg", AttachmentClass::Image);
+    s.w.hub(Command::HubAssistantAttached(AssistantAttached { request: req, message: "m1".into(), part: 0, attachment: cat.clone() })).unwrap();
+    // The contract's fetch failed: the hub tells the record nothing of it.
+    let (text, attachments) = queued_text(&s, &sara, &held);
+    assert_eq!(text, "look at these\n[Also sent, not opened here yet (2 of 2): a file (contract.pdf)]");
+    assert_eq!(attachments, vec![cat]);
+}
+
+/// A released sender's file fetched as their auto-reply was turned off
+/// reaches no conversation: it queues no message there, as theirs never
+/// would, and starts no turn.
+#[test]
+fn a_released_file_of_a_contact_gone_quiet_starts_nothing() {
+    let mut s = setup();
+    let (req, sara, held) = released_with_two_files(&mut s);
+    let t = conversation(&s.w, &sara);
+    // Its node took the message: a file now would queue one of its own.
+    s.w.hub(Command::HubQueuedSent(QueuedOne { thread: t.id.clone(), message: held })).unwrap();
+    assert!(conversation(&s.w, &sara).queued.is_empty());
+    let quiet = Capabilities { auto_reply: false, ..Capabilities::preset(Tier::Trusted).unwrap() };
+    s.w.ok(s.w.member(), Command::AssistantContactSetTier(ContactSetTier { contact: sara.clone(), access: AccessChoice { tier: Tier::Custom, caps: Some(quiet), seed: None } }));
+    let before = conversation(&s.w, &sara);
+    let cat = fetched(&s, "att_01ARZ3NDEKTSV4RRFFQ69G5FB2", "cat.jpg", "image/jpeg", AttachmentClass::Image);
+    let applied = s.w.hub(Command::HubAssistantAttached(AssistantAttached { request: req, message: "m1".into(), part: 0, attachment: cat })).unwrap();
+    assert!(matches!(applied.output, Output::Skipped { .. }), "{:?}", applied.output);
+    assert!(events_of(&applied.events, EventKind::ThreadMessageQueued).is_empty());
+    assert!(events_of(&applied.events, EventKind::ThreadSteered).is_empty());
+    let after = conversation(&s.w, &sara);
+    assert!(after.queued.is_empty(), "nothing queued");
+    assert_eq!((after.state, after.turn), (before.state, before.turn), "no turn started");
 }
 
 /// A held file fetched once its message was taken by a turn that still

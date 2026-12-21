@@ -1688,7 +1688,13 @@ fn deliver_as(ctx: &mut Ctx, channel: &Channel, thread: &ThreadId, a: &ChannelRe
 /// `parts`, so every part left is one not opened, however many of the
 /// others were stored (a count taken from both would drift on a message
 /// where some were stored and some were not).
-fn unopened_words(a: &ChannelReceived) -> Option<String> {
+///
+/// A released held message's (`held`) are named one a line, each by which
+/// of its files it is: the hub fetches them at once (`release`), and each
+/// one fetched while the message still waits takes its own line away
+/// ([`opened_held_part`]), so the words never say a file is not opened
+/// once it is there. One the hub could not fetch keeps its line.
+fn unopened_words(a: &ChannelReceived, held: bool) -> Option<String> {
     // A reaction's or an edit's parts are the message's it is about,
     // never files that came now.
     if a.event != InboundEvent::Message {
@@ -1700,7 +1706,7 @@ fn unopened_words(a: &ChannelReceived) -> Option<String> {
         return None;
     }
     let what: Vec<String> = left
-        .into_iter()
+        .iter()
         .map(|p| {
             let kind = match p.kind.as_str() {
                 "image" => "a photo",
@@ -1714,7 +1720,44 @@ fn unopened_words(a: &ChannelReceived) -> Option<String> {
             }
         })
         .collect();
-    Some(format!("[Also sent, not opened here yet: {}]", what.join(", ")))
+    if !held {
+        return Some(format!("{UNOPENED}: {}]", what.join(", ")));
+    }
+    // Every part of a held message is left (none was stored where it came),
+    // so a line's place among them is its part's.
+    let total = what.len();
+    let lines: Vec<String> = what
+        .into_iter()
+        .enumerate()
+        .map(|(n, what)| if total == 1 { format!("{UNOPENED}: {what}]") } else { format!("{UNOPENED} ({} of {total}): {what}]", n + 1) })
+        .collect();
+    Some(lines.join("\n"))
+}
+
+/// How the words for files not opened here begin.
+const UNOPENED: &str = "[Also sent, not opened here yet";
+
+/// A released held message's words once its part `part` (from 0) is
+/// fetched and joins it: that part's line naming it as not opened is taken
+/// away (the last such, so words the sender wrote that only look like one
+/// never stand for it), every other line kept. Words with no line for it
+/// are given back as they were.
+pub(crate) fn opened_held_part(text: &str, part: usize) -> String {
+    let counted = format!("{UNOPENED} ({} of ", part + 1);
+    // Its message carried that one file alone: named with no count.
+    let alone = format!("{UNOPENED}: ");
+    let mut lines: Vec<&str> = text.split('\n').collect();
+    let found = lines
+        .iter()
+        .rposition(|line| line.starts_with(&counted))
+        .or_else(|| if part == 0 { lines.iter().rposition(|line| line.starts_with(&alone)) } else { None });
+    match found {
+        Some(at) => {
+            lines.remove(at);
+            lines.join("\n")
+        }
+        None => text.to_owned(),
+    }
 }
 
 /// The conversation a received message came in: its group, else who
@@ -1807,7 +1850,7 @@ fn deliver(
         .and_then(|workspace| workspace.assistant_thread)
         .is_some_and(|assistant| assistant == row.id);
     let keeps_reply = assistants && contact.is_some();
-    let text = match unopened_words(a) {
+    let text = match unopened_words(a, queued_id.is_some()) {
         Some(words) if a.text.trim().is_empty() => words,
         Some(words) => format!("{}\n{words}", a.text),
         None => a.text.clone(),
@@ -4052,15 +4095,15 @@ mod tests {
         // The hub stored a photo and a video and could not store the file:
         // only the file is left in `parts`.
         let some = received(&[("file", Some("contract.pdf"))], 2);
-        assert_eq!(unopened_words(&some).as_deref(), Some("[Also sent, not opened here yet: a file (contract.pdf)]"));
+        assert_eq!(unopened_words(&some, false).as_deref(), Some("[Also sent, not opened here yet: a file (contract.pdf)]"));
         // None stored (the conversation runs elsewhere): every one named.
         let none = received(&[("image", None), ("video", None), ("audio", None)], 0);
-        assert_eq!(unopened_words(&none).as_deref(), Some("[Also sent, not opened here yet: a photo, a video, a voice note]"));
+        assert_eq!(unopened_words(&none, false).as_deref(), Some("[Also sent, not opened here yet: a photo, a video, a voice note]"));
         // All stored: nothing to say, however many there were.
-        assert_eq!(unopened_words(&received(&[], 3)), None);
+        assert_eq!(unopened_words(&received(&[], 3), false), None);
         // More stored than left never hides the one left.
         let more = received(&[("image", Some("IMG_2.heic"))], 5);
-        assert_eq!(unopened_words(&more).as_deref(), Some("[Also sent, not opened here yet: a photo (IMG_2.heic)]"));
+        assert_eq!(unopened_words(&more, false).as_deref(), Some("[Also sent, not opened here yet: a photo (IMG_2.heic)]"));
     }
 
     /// A file the hub tried to store and could not is said once, by the
@@ -4069,9 +4112,27 @@ mod tests {
     fn a_file_that_could_not_be_stored_is_mentioned_once() {
         let mut failed = received(&[("file", Some("contract.pdf")), ("image", None)], 0);
         failed.parts[0].unstored = true;
-        assert_eq!(unopened_words(&failed).as_deref(), Some("[Also sent, not opened here yet: a photo]"));
+        assert_eq!(unopened_words(&failed, false).as_deref(), Some("[Also sent, not opened here yet: a photo]"));
         failed.parts[1].unstored = true;
-        assert_eq!(unopened_words(&failed), None);
+        assert_eq!(unopened_words(&failed, false), None);
+    }
+
+    /// A released held message's files are named a line each, by which of
+    /// them it is; a fetched one's line alone goes, never a line the sender
+    /// wrote that only looks like it, and one alone is named with no count.
+    #[test]
+    fn a_held_messages_files_are_named_a_line_each_and_taken_away_once_opened() {
+        let two = received(&[("image", Some("cat.jpg")), ("file", None)], 0);
+        let words = unopened_words(&two, true).unwrap();
+        assert_eq!(words, "[Also sent, not opened here yet (1 of 2): a photo (cat.jpg)]\n[Also sent, not opened here yet (2 of 2): a file]");
+        let forged = format!("[Also sent, not opened here yet (1 of 2): fake]\n{words}");
+        assert_eq!(opened_held_part(&forged, 0), "[Also sent, not opened here yet (1 of 2): fake]\n[Also sent, not opened here yet (2 of 2): a file]");
+        assert_eq!(opened_held_part(&opened_held_part(&words, 1), 0), "");
+        let one = unopened_words(&received(&[("audio", None)], 0), true).unwrap();
+        assert_eq!(one, "[Also sent, not opened here yet: a voice note]");
+        assert_eq!(opened_held_part(&format!("hi\n{one}"), 0), "hi");
+        // Nothing of it named: the words as they were.
+        assert_eq!(opened_held_part("hi", 1), "hi");
     }
 
     /// A channel on a known plan, then `change` to it: the plan its health

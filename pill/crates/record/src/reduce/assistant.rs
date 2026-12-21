@@ -2583,7 +2583,9 @@ pub(crate) fn approve(ctx: &mut Ctx, a: &ContactApprove) -> R<Output> {
 /// line's rule says it does not answer them, as it skips what they send
 /// next. The conversation, if any, the held files named for fetching
 /// where they run, and how many held messages were delivered (an empty
-/// one, of which nothing was kept, never is).
+/// one, of which nothing was kept, never is). A delivered message names
+/// each of its files as not opened yet, a line each, until the hub fetches
+/// it and it joins the message (`attached`); one never fetched stays named.
 fn release(ctx: &mut Ctx, line: &Channel, request: &mut AssistantRequest, contact: &Contact) -> R<(Option<ThreadId>, Vec<Value>, usize)> {
     request.state = RequestState::Approved;
     request.contact = Some(contact.id.clone());
@@ -3044,6 +3046,12 @@ pub(crate) fn attached(ctx: &mut Ctx, a: &AssistantAttached) -> R<Output> {
     if contact.tier() == Tier::Blocked {
         return Ok(Output::Skipped { reason: "they are blocked: nothing of theirs is kept".into() });
     }
+    // A quiet contact's messages reach no conversation (`deliver_as`): nor
+    // does a file of theirs, even one fetched as their auto-reply was
+    // turned off, so it never queues a message or starts a turn.
+    if contact.tier() != Tier::Owner && !contact.caps().auto_reply {
+        return Ok(Output::Skipped { reason: format!("{} is not auto-replied to: their file stays out of the conversation", contact.name) });
+    }
     // Only a file where their assistant runs, never elsewhere.
     let runs_at = contact.access.as_ref().and_then(|x| x.runs_at.clone());
     if contact.tier() != Tier::Owner && a.attachment.runs_at != runs_at {
@@ -3068,7 +3076,11 @@ pub(crate) fn attached(ctx: &mut Ctx, a: &AssistantAttached) -> R<Output> {
     }
     let id = held_queued_id(&request.id, &a.message);
     match row.queued.iter_mut().find(|m| m.id == id) {
-        Some(message) => message.attachments.push(a.attachment.clone()),
+        Some(message) => {
+            message.attachments.push(a.attachment.clone());
+            // Opened now: its words no longer say it is not.
+            message.text = super::channel::opened_held_part(&message.text, a.part as usize);
+        }
         None => {
             let opened = QueuedMessage {
                 id: format!("{id}:{}", a.part),
