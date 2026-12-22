@@ -165,6 +165,52 @@ const speed = async (app, rate) => {
   await app.send("Animation.enable");
   await app.send("Animation.setPlaybackRate", { playbackRate: rate });
 };
+/**
+ * The Notes sheet's own motion (its height eased by a press, or a short lift springing back) held `part` of its way
+ * along, still running at a thousandth of its speed: where the finger then takes it is that point, not a race between a
+ * slowed page clock and a busy page (a stalled renderer's time still passes on that clock, and the motion is
+ * front-loaded, so the finger used to find it all but there). It is never paused: a page drawing nothing new keeps
+ * the compositor's idea of where the sheet's touch handlers are from the last frame it drew, and a finger there is
+ * not the sheet's to cancel. Two frames are drawn with it held before the finger comes, and where it stands is read
+ * after them.
+ */
+async function hold(app, part) {
+  const held = await app.until(`(() => {
+    const t = document.querySelector(${J(NOTES)})?.getAnimations().find((x) => x.transitionProperty === "height" && x.playState === "running");
+    if (!t) return false;
+    t.playbackRate = 0.001;
+    t.currentTime = t.effect.getComputedTiming().duration * ${part};
+    return { at: Math.round(t.currentTime), of: t.effect.getComputedTiming().duration };
+  })()`, 3_000);
+  await app.run(`new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))`);
+  await sleep(100);
+  return held;
+}
+/**
+ * From now on, what a finger, a press and the page's menu did (the last 60, `window.__trace`), as each reached the
+ * window on its way out of the page: when (ms), what, where (y), whether it could be cancelled and was, what it was
+ * on, and whether the Notes sheet was a finger's (`S`) or not (`-`, `x`: none). A failing step says it.
+ */
+const TRACE = `(() => {
+  if (window.__trace) return true;
+  window.__trace = [];
+  const keep = (row) => (window.__trace.push(row), window.__trace.length > 60 && window.__trace.shift());
+  const note = (e) => {
+    const t = e.target instanceof Element ? e.target : null;
+    const p = e.changedTouches?.[0] ?? e.touches?.[0];
+    const a = document.querySelector(${J(NOTES)});
+    keep([Math.round(e.timeStamp), e.type, Math.round(p ? p.clientY : (e.clientY ?? -1)), e.cancelable ? "c" : "u", e.defaultPrevented ? "P" : "", t ? String(t.className || t.tagName).slice(0, 20) : "", a ? (a.hasAttribute("data-settled") ? "S" : "-") : "x"]);
+  };
+  for (const type of ["touchstart", "touchmove", "touchend", "touchcancel", "pointercancel", "contextmenu", "click"]) addEventListener(type, note, { passive: true });
+  document.addEventListener("selectionchange", () => { const s = getSelection(); if (s && !s.isCollapsed) keep([Math.round(performance.now()), "selection", String(s).slice(0, 20)]); });
+  return true;
+})()`;
+/** A failing step, with what the fingers did up to it. */
+async function traced(app, e) {
+  const trace = await app.run(`window.__trace ?? null`).catch(() => null);
+  if (trace && e && typeof e === "object") e.message = `${e.message}\n  trace: ${J(trace)}`;
+  return e;
+}
 /** The keys up as iOS has them (the visual viewport `h` tall), and down again: said with its resize. */
 const keysUp = (h) => `(Object.defineProperty(visualViewport, "height", { configurable: true, get: () => ${h} }), Object.defineProperty(visualViewport, "offsetTop", { configurable: true, get: () => 0 }), visualViewport.dispatchEvent(new Event("resize")), true)`;
 const KEYS_DOWN = `(delete visualViewport.height, delete visualViewport.offsetTop, visualViewport.dispatchEvent(new Event("resize")), true)`;
@@ -176,6 +222,7 @@ const slid = (app) => app.run(`(document.getAnimations().forEach((a) => a.id ===
 async function phone(app) {
   await app.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
   await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+  await app.run(TRACE);
   await sleep(300);
 }
 async function open(app, project, deliverable, ready) {
@@ -347,6 +394,8 @@ test("the phone's Notes sheet under a finger: it follows, comes back, steps betw
     // And it opens again at half, by its button.
     await openNotes(app);
     assertAt(await app.run(SHEET), "half", "opened again");
+  } catch (e) {
+    throw await traced(app, e);
   } finally {
     await app.close();
   }
@@ -403,6 +452,8 @@ test("the phone's Notes opened at a note (`?note=`): the sheet at half from the 
     await finger(app, s.grab.x, s.grab.y, 240);
     await app.until(`document.querySelector(${J(SURFACE)}).dataset.notes !== "open"`, 3_000);
     step("opened at a note: up to whole, down to half, and away");
+  } catch (e) {
+    throw await traced(app, e);
   } finally {
     await app.close();
   }
@@ -415,6 +466,7 @@ test("a tablet's Notes: upright the same sheet at its own half, on its side a ra
     await sleep(600);
     await app.send("Emulation.setDeviceMetricsOverride", { width: 834, height: 1194, deviceScaleFactor: 2, mobile: false });
     await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+    await app.run(TRACE);
     await sleep(300);
     await open(app, w.project, w.files.xlsx.deliverable, ".dlv-grid td");
     assert.equal(await app.run(`document.querySelector(${J(SURFACE)}).dataset.placement`), "fullpage");
@@ -481,6 +533,8 @@ test("a tablet's Notes: upright the same sheet at its own half, on its side a ra
     await sleep(400);
     const after = await app.run(RAIL);
     assert.deepEqual([after.notes, after.settled, after.left, after.box], ["open", false, "", rail.box], `let go: Notes is where it stood, open (${J(after)})`);
+  } catch (e) {
+    throw await traced(app, e);
   } finally {
     await app.send("Emulation.setTouchEmulationEnabled", { enabled: false }).catch(() => {});
     await app.close();
@@ -581,6 +635,8 @@ test("a workbook's filter list: the kit's sheet on a phone, pulled down by its t
     assert.equal(l.sheet, false, "a box by its column on a tablet");
     assert.ok(l.grab[0] === "none" || l.grab[0] === "normal", `no grab on the box (${J(l)})`);
     assert.ok(l.w < l.view[0] && l.bottom < l.view[1], `inside the screen, not on its foot (${J(l)})`);
+  } catch (e) {
+    throw await traced(app, e);
   } finally {
     await app.send("Emulation.setTouchEmulationEnabled", { enabled: false }).catch(() => {});
     await app.close();
@@ -603,21 +659,23 @@ test("taken on its way, the phone's Notes sheet stays under the finger, and its 
     /** The move the drag took the sheet at, of those since `from`: what it found, and what it left. */
     const taken = async (from = 0) => (await app.run(`window.__moves.slice(${from})`)).find((m) => m.mine);
 
-    // A press on its grab eases it up to whole; a finger takes it on its way there (at a twentieth of its speed, so it is
-    // still well short of whole) and draws it down. Taken, it stays where it was: 320ms of easing ends under the
-    // finger and nothing jumps. Its room is whole's (half is `gap` under it), not what was left of the way up.
+    // A press on its grab eases it up to whole; a finger takes it on its way there (held a tenth of the way along its
+    // easing, `hold`, so it is well short of whole) and draws it down. Taken, it stays where it was: the easing ends
+    // under the finger and nothing jumps. Its room is whole's (half is `gap` under it), not what was left of the way up.
+    // (The page's clock is slowed from the press on only so the easing is still running when it is held.)
     await app.run(WATCH);
     await speed(app, 0.05);
     await tap(app, s.grab.x, s.grab.y);
     await app.until(`document.querySelector(${J(SURFACE)}).dataset.sheet === "full"`, 3_000);
-    await sleep(200);
+    const easing = await hold(app, 0.1);
     const mid = await app.run(SHEET);
-    step(`pressed, on its way up: ${J(mid)}`);
+    step(`pressed, held on its way up (${J(easing)}): ${J(mid)}`);
     assert.ok(mid.detent === "full" && mid.h > half + 8 && mid.h < whole(mid) - 24, `still on its way to whole (${J(mid)})`);
     await finger(app, mid.grab.x, mid.grab.y, 40, { steps: 10, ms: 30, held: true });
     const up = await taken();
     step(`taken on its way up: ${J(up)}`);
     assert.ok(up, "the drag took a move of the finger");
+    assert.ok(near(up.before.top, mid.top, 2), `taken where it was held (${J({ mid: mid.top, up })})`);
     const short = up.before.top - 8;
     assert.ok(short >= 24, `taken short of whole, ${short}px under it (${J(up)})`);
     assert.ok(near(up.after.top, up.before.top, 1.5), `it stays where it was under the finger: no jump up to whole (${J(up)})`);
@@ -640,11 +698,12 @@ test("taken on its way, the phone's Notes sheet stays under the finger, and its 
     await speed(app, 0.05);
     await tap(app, s.grab.x, s.grab.y);
     await app.until(`document.querySelector(${J(SURFACE)}).dataset.sheet === "full"`, 3_000);
-    await sleep(200);
+    await hold(app, 0.1);
     const mid2 = await app.run(SHEET);
+    assert.ok(mid2.detent === "full" && mid2.h < whole(mid2) - 24, `still on its way to whole again (${J(mid2)})`);
     await finger(app, mid2.grab.x, mid2.grab.y, 24, { steps: 6, ms: 30, held: true });
     const up2 = await taken();
-    assert.ok(up2 && up2.before.top - 8 >= 24 && near(up2.after.top, up2.before.top, 1.5), `taken on its way again (${J(up2)})`);
+    assert.ok(up2 && near(up2.before.top, mid2.top, 2) && up2.before.top - 8 >= 24 && near(up2.after.top, up2.before.top, 1.5), `taken on its way again (${J({ mid: mid2.top, up2 })})`);
     await speed(app, 1);
     await lift(app);
     await rested(app);
@@ -663,11 +722,9 @@ test("taken on its way, the phone's Notes sheet stays under the finger, and its 
     // tall as it was (no drop to half under the finger), and pulled on down past the threshold it is put away: it is
     // at half, with nothing under it, whatever height it was passing.
     //
-    // Its way back runs on the page's slowed clock, but a stalled renderer's time still passes on it: at a tenth of its
-    // speed a stall of about a second under load brought it to within 6px of half before the finger took it. So it
-    // springs back at a fiftieth here (8px over half is still ~2.4s of real time away at the least lift), and the
-    // finger's first move is already past Chrome's slop (~15px), so no swallowed moves stand between the lift and the
-    // take.
+    // Its way back is held a twentieth of the way along (`hold`: a slowed page clock alone let a busy renderer bring it
+    // to within 1.5px of half before the finger took it), and the finger comes down on its grab where it stands then.
+    // Its first move is already past Chrome's slop (~15px), so no swallowed moves stand between the hold and the take.
     await app.run(WATCH);
     await finger(app, s.grab.x, s.grab.y, -60, { steps: 10, ms: 30, held: true });
     const lifted = await app.run(SHEET);
@@ -675,15 +732,20 @@ test("taken on its way, the phone's Notes sheet stays under the finger, and its 
     await speed(app, 0.02);
     const moves = await app.run(`window.__moves.length`);
     await lift(app);
-    await finger(app, lifted.grab.x, lifted.grab.y, 40, { steps: 2, ms: 30, held: true });
+    const springing = await hold(app, 0.05);
+    const back = await app.run(SHEET);
+    step(`let go, held on its way back (${J(springing)}): ${J(back)}`);
+    assert.ok(s.top - back.top >= 8, `still on its way back to half (${J(back)})`);
+    await finger(app, back.grab.x, back.grab.y, 40, { steps: 2, ms: 30, held: true });
     const down = await taken(moves);
     step(`taken as it springs back: ${J(down)}`);
     assert.ok(down, "the drag took a move of the finger");
+    assert.ok(near(down.before.top, back.top, 2), `taken where it was held (${J({ back: back.top, down })})`);
     const over = s.top - down.before.top;
     assert.ok(over >= 8, `taken on its way back, still ${over}px taller than half (${J(down)})`);
     assert.ok(near(down.after.top, down.before.top, 1.5) && near(down.after.lifted, over, 1.5) && down.after.pulled === 0, `held as tall as it was: no drop under the finger (${J(down)})`);
     await speed(app, 1);
-    await draw(app, lifted.grab.x, lifted.grab.y + 40, lifted.grab.y + 260, { steps: 11, ms: 30 });
+    await draw(app, back.grab.x, back.grab.y + 40, back.grab.y + 260, { steps: 11, ms: 30 });
     await lift(app);
     await app.until(`document.querySelector(${J(SURFACE)}).dataset.notes !== "open"`, 3_000);
     step("pulled down as it sprang back: put away");
@@ -730,6 +792,8 @@ test("taken on its way, the phone's Notes sheet stays under the finger, and its 
     await app.until(`document.querySelector(${J(SURFACE)}).dataset.sheet === "full"`, 3_000);
     await rested(app);
     assertAt(await app.run(SHEET), "full", "a press of its own, later");
+  } catch (e) {
+    throw await traced(app, e);
   } finally {
     await app.send("Animation.setPlaybackRate", { playbackRate: 1 }).catch(() => {});
     await app.send("Emulation.setEmulatedMedia", { features: [] }).catch(() => {});
@@ -796,6 +860,8 @@ test("through Compare and back, Notes comes back at half with the file whole, an
     await app.until(`document.querySelector(${J(SURFACE)}).dataset.sheet === "full"`, 3_000);
     await rested(app);
     assertAt(await app.run(SHEET), "full", "pulled up again");
+  } catch (e) {
+    throw await traced(app, e);
   } finally {
     await app.send("Emulation.setTouchEmulationEnabled", { enabled: false }).catch(() => {});
     await app.close();
@@ -881,6 +947,8 @@ test("a note being written: a phone's keys hold the sheet whole and a pull down 
     assertAt(t, "half", "tablet upright, drawn down while writing", 0.56);
     assert.equal(await app.run(writing), true, "its note is still being written");
     assert.equal(await app.run(KEYS), true, "and the keys are still up");
+  } catch (e) {
+    throw await traced(app, e);
   } finally {
     await app.run(`(document.activeElement?.blur?.(), true)`).catch(() => {});
     await app.run(KEYS_DOWN).catch(() => {});
