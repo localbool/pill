@@ -36,7 +36,8 @@
     "id": {
       "type": "string",
       "pattern": "^[a-z][a-z0-9-]*(\\.[a-z0-9][a-z0-9-]*)+$",
-      "description": "Reverse-DNS, e.g. dev.pill.sendblue."
+      "maxLength": 128,
+      "description": "Reverse-DNS, e.g. dev.pill.sendblue. At most 128 bytes: it names the plugin's install folder on a machine."
     },
     "name": {
       "type": "string",

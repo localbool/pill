@@ -96,7 +96,7 @@ use pill_proto::integrations_exec::{
     baseline_equivalent, bind_args, blocked_arg_prefix, blocked_arg_prefix_reason, blocked_arg_substring, blocked_arg_substring_reason, blocked_flag, blocked_flag_reason, blocked_flag_value_substring, blocked_flag_value_substring_reason, blocked_flag_value_suffix, blocked_flag_value_suffix_reason, blocked_prefix, flag_value_off_hosts, flag_value_off_hosts_reason, blocked_subcommand_reason, starts_with_flag, normalized_blocked_flag, argparse_blocked_flag, argparse_blocked_flag_reason, check_argv, cleanup_args, dotted_flag, dotted_flag_reason, env_name_ok, env_reserved, empty_env_ref_reason, escape_reason, fill_id, proxied_empty_env_ref, proxied_escaping_word_with, EscapeOptions, http_probe_url_check, ip_is_public, isolates_home, mcp_probe_tool_check, pair_status_of, paired_ids,
     profile_key_check, profile_subdir_check, program_check, scrub, scrub_forms, scrub_with_forms, session_of, with_dirs, ExtensionPairSpec, HostProof, HttpProbe, IntegrationAnswer, IntegrationOp, IntegrationOrder, IntegrationResult, McpProbe,
     IntegrationRunOutput, IntegrationRunSpec, OwnerStep, PairLink, SeedFile, BROWSER_ID, EXEC_OUTPUT_DEFAULT, EXEC_OUTPUT_FILE_INLINE_MOST, EXEC_OUTPUT_FILE_MOST, EXEC_OUTPUT_MOST, EXEC_STDIN_MOST, EXEC_TIMEOUT_MOST_MS, RAN_NOT_TEXT, RAN_UNSCRUBBED, GIT_CONFIG_GLOBAL, ISOLATED_ENV, ISOLATED_HOME, LINK_PATTERN_MOST, MIN_SECRET_LEN,
-    PASSTHROUGH_ENV, WINDOWS_HOME_ENV, WINDOWS_PASSTHROUGH_ENV, PAIR_STEP_MS, REDACTED, SHARED, TELEMETRY_BASELINE, URL_MOST, InstallOrder, InstallStep, SecretMap, INSTALL_DIR, INSTALL_ENV, INSTALL_PASSTHROUGH_ENV, RELEASE_DOWNLOAD_CEILING, RELEASE_UNPACK_CEILING,
+    PASSTHROUGH_ENV, WINDOWS_HOME_ENV, WINDOWS_PASSTHROUGH_ENV, PAIR_STEP_MS, REDACTED, SHARED, TELEMETRY_BASELINE, URL_MOST, InstallOrder, InstallStep, SecretMap, INSTALL_DIR, INSTALL_ENV, INSTALL_PASSTHROUGH_ENV, RELEASE_DOWNLOAD_CEILING, RELEASE_UNPACK_CEILING, INSTALL_COMPONENT_MAX_LEN,
     cut_outside_patterns, partial_secret_tail_bytes, scrub_bytes_with_forms, expect_json_matches, includes_card, output_file, output_redaction_check, profile_file_check, redact_output, trim_cut_edges, OutputRedactionRule, RedactionPreset, CARD_REDACTED, REDACTION_HEADROOM,
     interpreter_family, interpreter_isolation, is_interpreter, pinned_len, pins_script,
     render_secret_config, secret_config_flag_override, secret_config_flag_override_normalized, secret_config_flag_override_argparse, secret_config_spec_check, SecretConfigValue,
@@ -2737,7 +2737,17 @@ impl Runner {
         }
         // Where no link is made (Windows), Pill's own install is pointed at.
         let pointed = if cfg!(windows) { self.pointed_program(program)? } else { None };
-        let found = pointed.or_else(|| self.found_among(cfg!(windows), program).into_iter().find_map(|dir| crate::setup::runnable_as(dir.join(program))));
+        // The node's own install is read as a kept one is
+        // ([`kept_program`]): a stale archive linked there by a node from
+        // before `.tar.xz` releases were unpacked is passed over, as not
+        // installed, never found only to fail once it is run (`#20329`
+        // Review 2 R2-1).
+        let own = self.bin();
+        let found = pointed.or_else(|| {
+            self.found_among(cfg!(windows), program)
+                .into_iter()
+                .find_map(|dir| crate::setup::runnable_as(dir.join(program)).filter(|at| dir != own || kept_program(at, program)))
+        });
         let Some(found) = found else { return Ok(None) };
         let real = std::fs::canonicalize(&found).map_err(|err| format!("{program}: {err}"))?;
         if real.file_name().is_some_and(|name| never_program(&name.to_string_lossy())) {
@@ -5302,12 +5312,6 @@ pub fn migrate_legacy_secrets(data: &Path) -> Result<usize, String> {
 }
 
 // --------------------------------------------------- installs' own checks
-
-/// The longest one part of an install's folder may be, in bytes: the
-/// hub's `pill_plugin::installer::INSTALL_COMPONENT_MAX_LEN`, which plans
-/// no longer a plugin id or version folder (`install_key`) than a node
-/// takes. Kept equal by a test on each side.
-const INSTALL_COMPONENT_MAX_LEN: usize = 128;
 
 /// One part of an install's folder (a plugin's id, a version): letters,
 /// digits, `.`, `_`, `-` and `+`, never only dots nor starting with one or a
@@ -15774,6 +15778,26 @@ echo "cargo=$CARGO_PKG_NAME dnt=$DO_NOT_TRACK" >> "$prefix/../calls"
         let name = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
         // SAFETY: mkfifo(3) of a NUL-terminated path in the test's own folder.
         assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0, "{}", std::io::Error::last_os_error());
+        // However the test ends (a timeout's panic too): the FIFO's write
+        // side is opened non-blocking, so a worker wedged opening it to read
+        // is let go, and the folder is removed.
+        struct Unwedge {
+            dir: PathBuf,
+            fifo: std::ffi::CString,
+        }
+        impl Drop for Unwedge {
+            fn drop(&mut self) {
+                // SAFETY: open(2) of a NUL-terminated path, non-blocking; the
+                // descriptor, if any, is closed at once.
+                let fd = unsafe { libc::open(self.fifo.as_ptr(), libc::O_WRONLY | libc::O_NONBLOCK) };
+                if fd >= 0 {
+                    // SAFETY: `fd` was opened above and is closed once.
+                    unsafe { libc::close(fd) };
+                }
+                let _ = std::fs::remove_dir_all(&self.dir);
+            }
+        }
+        let _unwedge = Unwedge { dir: dir.clone(), fifo: name };
         let files: BTreeMap<String, String> = [("constraints.txt".to_owned(), "mcp<2\n".to_owned())].into();
         let (done, finished) = std::sync::mpsc::channel();
         let checking = dir.clone();
@@ -15782,21 +15806,22 @@ echo "cargo=$CARGO_PKG_NAME dnt=$DO_NOT_TRACK" >> "$prefix/../calls"
         });
         let matched = finished.recv_timeout(std::time::Duration::from_secs(10)).expect("install_files_match blocked on a FIFO");
         assert!(!matched, "a FIFO is not a regular file");
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// `itm_01MA7D06GB9DH7QM5XJ9843TM6` (M1): a node takes a plugin id or
-    /// version folder of at most 128 bytes, the hub's
-    /// `pill_plugin::installer::INSTALL_COMPONENT_MAX_LEN` (held to 128 in
-    /// `pill-plugin`'s own tests): never shorter than the hub plans.
+    /// version folder of at most 128 bytes,
+    /// `pill_proto::integrations_exec::INSTALL_COMPONENT_MAX_LEN`, the one
+    /// the hub plans by: never shorter than the hub plans.
     #[test]
     fn an_install_component_is_at_most_128_bytes_as_the_hub_plans() {
         assert_eq!(INSTALL_COMPONENT_MAX_LEN, 128);
         let long = |len: usize| format!("1.0.0+{}", "a".repeat(len - "1.0.0+".len()));
         install_component(&long(128)).unwrap();
         assert!(install_component(&long(129)).is_err());
-        // The longest key shape the hub writes, at the cap.
-        let key = format!("{}+36a598f5abd1.c-0fc4c169fb4d.e-29b650c270d1.s", "1".repeat(128 - "+36a598f5abd1.c-0fc4c169fb4d.e-29b650c270d1.s".len()));
+        // The longest key shape the hub writes (`install_key`: a pinned
+        // `<rev12>` takes the place of `.s`), at the cap.
+        let tail = "+36a598f5abd1.c-0fc4c169fb4d.e-29b650c270d1.w-5d41402abc4b.py312";
+        let key = format!("{}{tail}", "1".repeat(128 - tail.len()));
         assert_eq!(key.len(), 128);
         install_component(&key).unwrap();
         install_component(&format!("dev.pill.{}", "x".repeat(128 - "dev.pill.".len()))).unwrap();
@@ -15889,6 +15914,30 @@ echo "cargo=$CARGO_PKG_NAME dnt=$DO_NOT_TRACK" >> "$prefix/../calls"
         assert!(kept_program(&kept, "linear"));
         assert_eq!(runner.answer(IntegrationOp::Install { install: order }).await, IntegrationResult::Installed { installed: true, version: Some("4.1.0".into()), reason: None });
         assert!(runner.find("linear").unwrap().is_some());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// `#20329` Review 2 R2-1: a stale `0755` `.tar.xz` archive a node from
+    /// before releases were unpacked left linked as `bin/linear` is not
+    /// found (not installed), never found only to fail once run; a real
+    /// program linked there instead is found.
+    #[test]
+    fn find_passes_over_an_archive_linked_in_the_nodes_own_installs() {
+        let dir = scratch("find-stale-xz");
+        let runner = runner(&dir, "unrelated", "#!/bin/sh\n");
+        let version_dir = runner.install_dir("dev.pill.linear", "4.1.0").unwrap();
+        std::fs::create_dir_all(&version_dir).unwrap();
+        let kept = version_dir.join("linear");
+        std::fs::write(&kept, xz(&tarball(&[("linear-x86_64-unknown-linux-gnu/linear", b"\x7fELF linear", 0o755)], false))).unwrap();
+        std::fs::set_permissions(&kept, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::os::unix::fs::symlink(&kept, runner.bin().join("linear")).unwrap();
+        assert!(crate::setup::runnable(&runner.bin().join("linear")), "runnable, yet an archive");
+        assert_eq!(runner.find("linear").unwrap(), None, "an archive is not the program");
+        // Replaced by a real program: found, links followed.
+        std::fs::remove_file(&kept).unwrap();
+        std::fs::write(&kept, b"#!/bin/sh\necho linear\n").unwrap();
+        std::fs::set_permissions(&kept, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(runner.find("linear").unwrap(), Some(std::fs::canonicalize(&kept).unwrap()));
         let _ = std::fs::remove_dir_all(dir);
     }
 

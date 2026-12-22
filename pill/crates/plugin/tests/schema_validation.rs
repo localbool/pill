@@ -2896,6 +2896,19 @@ fn uv_constraints_are_bounded_and_uv_only() {
     cases.refused("constraints on a release download", template(), |m| m["install"]["constraints"] = json!(["mcp<2"]), "/install/constraints", "false");
 }
 
+/// #33009 M2: a plugin's `id` names its install's folder on a machine, so
+/// it is at most 128 bytes (`INSTALL_COMPONENT_MAX_LEN`): the schema's
+/// `maxLength` and the Rust check agree at the boundary.
+#[test]
+fn a_plugin_id_is_at_most_128_bytes() {
+    let schema = schema();
+    assert_eq!(schema["properties"]["id"]["maxLength"], json!(pill_plugin::installer::INSTALL_COMPONENT_MAX_LEN));
+    let cases = Cases { validator: Validator::new(&schema) };
+    let id = |len: usize| format!("dev.example.{}", "a".repeat(len - "dev.example.".len()));
+    cases.valid("a 128-byte id", template(), |m| m["id"] = json!(id(128)));
+    cases.refused("a 129-byte id", template(), |m| m["id"] = json!(id(129)), "/id", "maxLength");
+}
+
 /// `install.with` (packages installed beside a uv package, for one it
 /// imports but does not declare): an audited built-in's alone (built in,
 /// not `custom`), uv only, 1 to 8 exact `name==version` pins of at most

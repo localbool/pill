@@ -643,6 +643,21 @@ fn a_sound_cli_integration_passes_with_its_icon() {
     assert_eq!(again, manifest);
 }
 
+/// #33009 M2: an integration's id is at most 128 bytes, the most a node
+/// takes for its install's folder (`INSTALL_COMPONENT_MAX_LEN`).
+#[test]
+fn an_integration_id_is_at_most_128_bytes() {
+    assert_eq!(pill_plugin::installer::INSTALL_COMPONENT_MAX_LEN, 128);
+    let with_id = |len: usize| {
+        let mut manifest = cli_manifest();
+        manifest["id"] = json!(format!("dev.example.{}", "a".repeat(len - "dev.example.".len())));
+        manifest
+    };
+    let at = parse(with_id(128)).check(None, true);
+    assert!(at.as_ref().map_or_else(|wrong| !wrong.iter().any(|why| why.starts_with("id ")), |()| true), "{at:?}");
+    says(&wrong(with_id(129)), "id is 129 bytes: at most 128");
+}
+
 /// The icon's size limit is one: the manifest check's, the one the node
 /// reads up to and the hub keeps (and the client's, `iconParse.ts`).
 #[test]

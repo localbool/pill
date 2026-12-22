@@ -3946,6 +3946,13 @@ pub const RELEASE_DOWNLOAD_CEILING: u64 = 2 * 1024 * 1024 * 1024;
 /// to it.
 pub const RELEASE_UNPACK_CEILING: u64 = 4 * 1024 * 1024 * 1024;
 
+/// The longest a plugin's id or one version's install folder name
+/// (`pill_plugin::installer::install_key`) may be, in bytes. One rule for
+/// both sides: the hub plans (`plan_install_in`), and checks a manifest's
+/// id, by it, and a node's `install_component` takes no longer, so a plan
+/// the hub makes is never one a node refuses.
+pub const INSTALL_COMPONENT_MAX_LEN: usize = 128;
+
 /// One platform's release artifact.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReleaseAsset {

@@ -864,6 +864,11 @@ impl Manifest {
         if !reverse_dns.is_match(&self.id) {
             wrong.push(format!("id {:?} is not reverse-DNS, e.g. dev.example.channel", self.id));
         }
+        // One rule for every plugin's id, a channel's as an integration's
+        // (#33009 M2).
+        if self.id.len() > crate::installer::INSTALL_COMPONENT_MAX_LEN {
+            wrong.push(format!("id is {} bytes: at most {}", self.id.len(), crate::installer::INSTALL_COMPONENT_MAX_LEN));
+        }
         if self.name.trim().is_empty() {
             wrong.push("name is empty".into());
         }
@@ -1163,6 +1168,17 @@ mod tests {
 
     fn template() -> Manifest {
         serde_json::from_str(include_str!("../../../plugins/template-channel/pill-plugin.json")).unwrap()
+    }
+
+    /// #33009 M2: a channel's id is held to the same 128 bytes as an
+    /// integration's (`INSTALL_COMPONENT_MAX_LEN`).
+    #[test]
+    fn a_channel_id_is_at_most_128_bytes() {
+        let id = |len: usize| format!("dev.example.{}", "a".repeat(len - "dev.example.".len()));
+        let at = Manifest { id: id(128), ..template() };
+        assert!(!at.check(None).iter().any(|wrong| wrong.starts_with("id ")), "{:?}", at.check(None));
+        let past = Manifest { id: id(129), ..template() };
+        assert!(past.check(None).iter().any(|wrong| wrong == "id is 129 bytes: at most 128"), "{:?}", past.check(None));
     }
 
     #[test]

@@ -8249,14 +8249,16 @@ fn bin_taken_by<'a>(manifest: &IntegrationManifest, others: impl IntoIterator<It
 ///   after a `+`, joined by `.` in this order: a commit-pinned git source's
 ///   `<rev12>`; a `uv` install's `constraints` as `c-<digest12>`; its
 ///   `package_spec`'s extras as `e-<digest12>` (the normalized set); its
-///   `with` pins as `w-<digest12>`; and `s` for an npm or uv install with
-///   `allow_scripts` and no commit pinned
-///   (`<version>+<rev12>.c-<digest12>.e-<digest12>.w-<digest12>` with the
-///   first four). So a new commit, a tightened dependency bound, another
-///   set of extras, another pin beside it or scripts turned on at the same
-///   version is installed anew, never
-///   found "there already". At most 128 bytes in all
-///   (`pill_plugin::installer::INSTALL_COMPONENT_MAX_LEN`), as a node takes;
+///   `with` pins as `w-<digest12>`; `s` for an npm or uv install with
+///   `allow_scripts` and no commit pinned; and last, for a uv install, the
+///   Python it is made with as `py<minor>` (`py312`)
+///   (`<version>+<rev12>.c-<digest12>.e-<digest12>.w-<digest12>.py312` with
+///   all but `s`). So a new commit, a tightened dependency bound, another
+///   set of extras, another pin beside it, scripts turned on or another
+///   Python at the same version is installed anew, never found "there
+///   already". At most 128 bytes in all, as is the plugin id
+///   (`pill_proto::integrations_exec::INSTALL_COMPONENT_MAX_LEN`), as a
+///   node takes; [`plan_install_in`] refuses a longer one;
 /// - `<plugin>`: its manifest's id, but for a built-in (one of `built_ins`,
 ///   as written there, never `custom`) whose program other built-ins run
 ///   from an identical `install` (`nextcloud-files`, `nextcloud-talk`):
@@ -8369,6 +8371,15 @@ fn plan_install_in(entry: &Entry, built_ins: &Catalog) -> Result<InstallOrder, S
         }
     };
     let (plugin_id, version) = install_folder(entry, built_ins);
+    // Never an order a node refuses for its folder's names (a manifest
+    // checked before the cap, or made some other way): #33009 M2.
+    let most = pill_proto::integrations_exec::INSTALL_COMPONENT_MAX_LEN;
+    if plugin_id.len() > most {
+        return Err(format!("{}'s plugin id is {} bytes: at most {most}", entry.name(), plugin_id.len()));
+    }
+    if let Some(version) = version.as_ref().filter(|version| version.len() > most) {
+        return Err(format!("{}'s install folder name (its version and what else pins it) is {} bytes: at most {most}", entry.name(), version.len()));
+    }
     Ok(InstallOrder { integration_id: entry.id.clone(), plugin_id, program, version, step, os_support: os_support_of(manifest) })
 }
 
@@ -15058,6 +15069,35 @@ pub(crate) mod tests {
         // On the wire, beside the step.
         let wire = serde_json::to_value(plan_install(catalog.get("apple-notes").unwrap()).unwrap()).unwrap();
         assert_eq!(wire["os_support"], json!(["macos"]));
+    }
+
+    /// #33009 M2: the install planner never makes an order whose plugin id
+    /// or version folder is past the 128 bytes a node takes for one
+    /// (`INSTALL_COMPONENT_MAX_LEN`), however its manifest was let in.
+    #[test]
+    fn an_install_is_never_planned_past_a_nodes_folder_name_cap() {
+        let catalog = bundled();
+        let most = pill_proto::integrations_exec::INSTALL_COMPONENT_MAX_LEN;
+        assert_eq!(most, 128);
+        let template: Value = serde_json::from_str(include_str!("../../../plugins/template-integration/pill-plugin.json")).unwrap();
+        let entry = |id: &str, version: Option<&str>| {
+            let mut raw = template.clone();
+            raw["id"] = json!(id);
+            if let Some(version) = version {
+                raw["install"]["version"] = json!(version);
+            }
+            let manifest = IntegrationManifest::from_json(&raw.to_string()).unwrap();
+            Entry { id: "example".into(), manifest, raw: raw.into(), package_dir: None }
+        };
+        let id = |len: usize| format!("dev.example.{}", "a".repeat(len - "dev.example.".len()));
+        let order = plan_install_in(&entry(&id(128), None), &catalog).unwrap();
+        assert_eq!(order.plugin_id.len(), 128);
+        let why = plan_install_in(&entry(&id(129), None), &catalog).unwrap_err();
+        assert!(why.contains("plugin id is 129 bytes: at most 128"), "{why}");
+        let version = |len: usize| format!("1.4.2+{}", "b".repeat(len - "1.4.2+".len()));
+        assert_eq!(plan_install_in(&entry(&id(20), Some(&version(128))), &catalog).unwrap().version.map(|version| version.len()), Some(128));
+        let why = plan_install_in(&entry(&id(20), Some(&version(129))), &catalog).unwrap_err();
+        assert!(why.contains("129 bytes: at most 128"), "{why}");
     }
 
     /// A uv install's `with` (packages installed beside it, `--with`) keys

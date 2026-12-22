@@ -5253,6 +5253,11 @@ impl Header<'_> {
         if !reverse_dns().is_match(self.id) {
             wrong.push(format!("id {:?} is not reverse-DNS, e.g. dev.example.tool", self.id));
         }
+        // The id names its install's folder on a machine: never longer than
+        // a node takes one (#33009 M2).
+        if self.id.len() > crate::installer::INSTALL_COMPONENT_MAX_LEN {
+            wrong.push(format!("id is {} bytes: at most {}", self.id.len(), crate::installer::INSTALL_COMPONENT_MAX_LEN));
+        }
         if self.name.trim().is_empty() {
             wrong.push("name is empty".into());
         }
