@@ -93,7 +93,7 @@ test("Settings 2: the page, the section, the rows: a name over a hairline, flat 
   for (const name of ["LPage", "LSection", "LRows", "LRow", "LEmpty", "LActs", "LDanger", "LModel", "LTable"]) assert.match(parts, new RegExp(`export function ${name}\\(`), name);
   // A section's one action: the head's button on the desktop, the section's last row behind a plus on the phone.
   const sec = fn(parts, "LSection");
-  assert.match(sec, /<button type="button" class="u-btn us-sec-a"/);
+  assert.match(sec, /<button type="button" class=\{\["u-btn us-sec-a", \{ pri: !!a\(\)\.primary \}\]\}/);
   assert.match(sec, /<button type="button" class="us-row us-add"[\s\S]*?<Ic i="i-plus"/);
   // A row that leads somewhere is one button ending in a chevron; with a help mark the mark is its own control.
   const row = fn(parts, "LRow");

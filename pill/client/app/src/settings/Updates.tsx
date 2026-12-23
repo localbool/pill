@@ -1009,7 +1009,7 @@ function UpdatesPage(props: { go: AreaProps["go"] }): JSX.Element {
 
         <Show when={available() && !rollingIt() ? available() : null}>
           {(a) => (
-            <LSection name={offerName(a())} class="upa upv" action={{ label: "Update", onPress: () => update(a()), disabled: busy() || live(rollout()) }}>
+            <LSection name={offerName(a())} class="upa upv" action={{ label: "Update", primary: true, onPress: () => update(a()), disabled: busy() || live(rollout()) }}>
               <LRows>
                 <Show when={released(a())}>
                   <LRow name="Released" value={released(a())} />

@@ -22,7 +22,7 @@ const CLEAR = /^(transparent|rgba\(\d+, \d+, \d+, 0\))$/;
 test("the kit says which kind a section's action is, and the phone keeps one that adds nothing in the head", () => {
   const kit = src("settings/DetailParts.tsx");
   assert.match(kit, /data-sec-action=\{act\(\) \? \(showPlus\(act\(\)!\) \? "add" : "head"\) : undefined\}/);
-  assert.match(kit, /class="u-btn us-sec-a"[^\n]*\n\s*<span class="us-sec-al">\{a\(\)\.busy \|\| a\(\)\.label\}<\/span>/);
+  assert.match(kit, /class=\{\["u-btn us-sec-a", \{ pri: !!a\(\)\.primary \}\]\}[^\n]*\n\s*<span class="us-sec-al">\{a\(\)\.busy \|\| a\(\)\.label\}<\/span>/);
   const ledger = src("design/settings2.css");
   const phone = ledger.slice(ledger.indexOf('html[data-u-at="phone"] {'));
   const at = phone.indexOf('.us-sec[data-sec-action="head"]:not(.vt-sec) {');

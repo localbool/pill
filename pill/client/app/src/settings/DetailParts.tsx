@@ -389,6 +389,8 @@ export interface LAction {
   name?: string;
   /** Whether it adds, so the phone draws it as the last row behind a plus: by default only "Add …" and "New …". */
   add?: boolean;
+  /** The page's main action ("Update"): the head's button takes the primary fill. At most one on a page. */
+  primary?: boolean;
 }
 
 /** Whether an action adds something, unless it says otherwise: the phone's last row, led by a plus. Any other stays in the head. */
@@ -420,7 +422,7 @@ export function LSection(props: {
         </Show>
         <Show when={act()}>
           {(a) => (
-            <button type="button" class="u-btn us-sec-a" aria-label={a().name} disabled={a().disabled} aria-disabled={a().busy ? "true" : undefined} aria-busy={a().busy ? "true" : undefined} onClick={() => press(a())}>
+            <button type="button" class={["u-btn us-sec-a", { pri: !!a().primary }]} aria-label={a().name} disabled={a().disabled} aria-disabled={a().busy ? "true" : undefined} aria-busy={a().busy ? "true" : undefined} onClick={() => press(a())}>
               <span class="us-sec-al">{a().busy || a().label}</span>
             </button>
           )}
