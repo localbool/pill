@@ -169,10 +169,10 @@ const speed = async (app, rate) => {
  * The Notes sheet's own motion (its height eased by a press, or a short lift springing back) held `part` of its way
  * along, still running at a thousandth of its speed: where the finger then takes it is that point, not a race between a
  * slowed page clock and a busy page (a stalled renderer's time still passes on that clock, and the motion is
- * front-loaded, so the finger used to find it all but there). It is never paused: a page drawing nothing new keeps
- * the compositor's idea of where the sheet's touch handlers are from the last frame it drew, and a finger there is
- * not the sheet's to cancel. Two frames are drawn with it held before the finger comes, and where it stands is read
- * after them.
+ * front-loaded, so the finger used to find it all but there). It is never paused: with it paused the drag never took
+ * the finger (seen 5 times of 5). Why is not confirmed: perhaps a page drawing nothing new keeps the compositor's idea
+ * of where the sheet's touch handlers are from the last frame it drew, or that try only lacked what follows here. Two
+ * frames are drawn with it held before the finger comes, and where it stands is read after them.
  */
 async function hold(app, part) {
   const held = await app.until(`(() => {
@@ -205,10 +205,20 @@ const TRACE = `(() => {
   document.addEventListener("selectionchange", () => { const s = getSelection(); if (s && !s.isCollapsed) keep([Math.round(performance.now()), "selection", String(s).slice(0, 20)]); });
   return true;
 })()`;
-/** A failing step, with what the fingers did up to it. */
+/**
+ * A failing step, with what the fingers did up to it: in its message and in its stack, as the `spec` reporter prints
+ * an assertion's failure from the stack, written with the message as it was when it was thrown.
+ */
 async function traced(app, e) {
   const trace = await app.run(`window.__trace ?? null`).catch(() => null);
-  if (trace && e && typeof e === "object") e.message = `${e.message}\n  trace: ${J(trace)}`;
+  if (!trace || !(e instanceof Error)) return e;
+  const was = e.message;
+  const add = `\n  trace: ${J(trace)}`;
+  const stack = String(e.stack ?? "");
+  const at = stack.indexOf(was);
+  const end = at < 0 ? stack.length : at + was.length;
+  e.message = was + add;
+  e.stack = stack.slice(0, end) + add + stack.slice(end);
   return e;
 }
 /** The keys up as iOS has them (the visual viewport `h` tall), and down again: said with its resize. */
