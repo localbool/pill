@@ -2,8 +2,9 @@
 // tech: WCAG 2.2 SC 2.5.7). A `[data-kanban-move]` control in a card, or `moveTo(card)`, asks the app's own picker
 // (`pill.select`) for one of the other columns and tells `onMove` the way a drag does.
 
-import { test } from "node:test";
+import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { load } from "./ts.mjs";
 import { Doc, El, FakeEvent, flush } from "./sidebar-pages-dom.mjs";
 
@@ -293,4 +294,176 @@ test("a lost mouse release lets the card go; only its own pointer's cancel ends 
   assert.equal(b.cards[1].getAttribute("data-dragging"), "true", "the pointer's drag is not refused");
   b.up(150, 100, { buttons: 0 });
   assert.equal(b.moves.at(-1)[0], "c2");
+});
+
+// A board wider than its frame (an iPad's): a card held near a side scrolls the board that way, faster the nearer, until
+// it is let go or the board ends.
+/** `pointerBoard` in a 600px-wide scroller (1200px of columns, or `wide`) at x 100, its frames run by hand 16ms apart. */
+function wideBoard({ wide = 1200, rtl = false, overflowX = "auto" } = {}) {
+  const b = pointerBoard();
+  const [lo, hi] = rtl ? [600 - wide, 0] : [0, wide - 600];
+  let left = 0;
+  Object.assign(b.root, { clientWidth: 600, scrollWidth: wide, getBoundingClientRect: () => ({ left: 100, right: 700, top: 0, bottom: 400, width: 600, height: 400 }) });
+  Object.defineProperty(b.root, "scrollLeft", { get: () => left });
+  b.root.scrollBy = (o) => {
+    assert.equal(o.behavior, "instant", "never eased by a Page's own scroll-behavior");
+    left = Math.max(lo, Math.min(hi, left + o.left));
+  };
+  b.root.style.scrollSnapType = "x proximity";
+  const due = new Map();
+  let ids = 0;
+  let now = 1000;
+  Object.assign(b.doc.defaultView, {
+    innerWidth: 800,
+    getComputedStyle: (e) => ({ overflowX: e === b.root ? overflowX : "visible" }),
+    requestAnimationFrame: (fn) => (due.set(++ids, fn), ids),
+    cancelAnimationFrame: (id) => due.delete(id),
+  });
+  b.due = due;
+  /** Runs `n` frames; answers how far the board scrolled in them. */
+  b.frames = (n) => {
+    const was = left;
+    for (let i = 0; i < n; i++) {
+      now += 16;
+      const fns = [...due.values()];
+      due.clear();
+      for (const fn of fns) fn(now);
+    }
+    return left - was;
+  };
+  return b;
+}
+
+test("a card held near a side scrolls a wide board that way, faster the nearer, and stops away from it and at its end", () => {
+  const b = wideBoard();
+  b.down(b.cards[0], 400, 30);
+  b.move(420, 30);
+  assert.equal(b.frames(5), 0, "away from the sides: still");
+  assert.equal(b.due.size, 0, "and no frame left running");
+  b.move(650, 30);
+  const slow = b.frames(10);
+  b.move(695, 30);
+  const fast = b.frames(10);
+  assert.ok(slow > 0 && fast > slow * 2, `rising towards the edge: ${slow} then ${fast}`);
+  assert.equal(b.root.style.scrollSnapType, "none", "no snapping back while it scrolls");
+  b.move(400, 30);
+  assert.equal(b.frames(5), 0, "moved away: stops");
+  b.move(790, 30);
+  b.frames(200);
+  assert.equal(b.root.scrollLeft, 600, "past the edge, as far as the board goes");
+  assert.equal(b.due.size, 0, "at its end no frame is left running");
+  b.move(105, 30);
+  assert.ok(b.frames(10) < 0, "and back by the other side");
+  b.up(105, 30);
+});
+
+test("a right-to-left board scrolls by its left side first, and back by its right", () => {
+  const b = wideBoard({ rtl: true });
+  b.down(b.cards[0], 400, 30);
+  b.move(695, 30);
+  assert.equal(b.frames(10), 0, "it starts at its right end");
+  b.move(105, 30);
+  b.frames(200);
+  assert.equal(b.root.scrollLeft, -600);
+  b.move(695, 30);
+  assert.ok(b.frames(10) > 0);
+  b.up(695, 30);
+});
+
+test("the column that comes under a still pointer is marked, and the release drops there", () => {
+  const b = wideBoard();
+  b.doc.elementFromPoint = (x) => b.cols[Math.min(2, Math.floor((x - 100 + b.root.scrollLeft) / 400))];
+  b.down(b.cards[0], 300, 30);
+  b.move(690, 30);
+  assert.deepEqual(b.drops(), [null, "true", null]);
+  b.frames(100);
+  assert.deepEqual(b.drops(), [null, null, "true"], "marked with no move of the pointer");
+  b.up(690, 100);
+  assert.deepEqual(b.moves, [["c1", "done", null]]);
+});
+
+test("every way a drag ends stops the scroll and gives the board its snapping back", () => {
+  for (const [what, end] of [
+    ["the release", (b) => b.up(695, 30)],
+    ["a cancelled pointer", (b) => b.doc.dispatchEvent(new FakeEvent("pointercancel", { pointerId: 7 }))],
+    ["Escape", (b) => b.doc.dispatchEvent(new FakeEvent("keydown", { key: "Escape" }))],
+    ["the browser's own drag", (b) => b.doc.dispatchEvent(new FakeEvent("dragstart"))],
+    ["destroy", (b) => b.k.destroy()],
+  ]) {
+    const b = wideBoard();
+    b.down(b.cards[0], 400, 30);
+    b.move(695, 30);
+    assert.ok(b.frames(5) > 0, what);
+    assert.equal(b.due.size, 1);
+    end(b);
+    assert.equal(b.due.size, 0, `${what}: its frame called off`);
+    assert.equal(b.frames(5), 0, what);
+    assert.equal(b.root.style.scrollSnapType, "x proximity", what);
+  }
+});
+
+test("a card picked up beside a side scrolls only once carried towards it, or away and back; a board that fits never does", () => {
+  const b = wideBoard();
+  b.down(b.cards[0], 680, 30);
+  b.move(680, 60);
+  assert.equal(b.frames(10), 0, "lifted straight down in the last column on screen");
+  b.move(690, 60);
+  assert.ok(b.frames(10) > 0, "carried towards the side");
+  b.up(690, 60);
+
+  const back = wideBoard();
+  back.down(back.cards[0], 696, 30);
+  back.move(500, 30);
+  back.frames(1);
+  back.move(696, 30);
+  assert.ok(back.frames(10) > 0, "away, then back to where it was picked up");
+  back.up(696, 30);
+
+  for (const still of [wideBoard({ wide: 600 }), wideBoard({ overflowX: "visible" })]) {
+    still.down(still.cards[0], 400, 30);
+    still.move(695, 30);
+    assert.equal(still.due.size, 0, "no frame asked for");
+    still.up(695, 30);
+  }
+});
+
+/* ---- a real browser: the kit's own CSS, both writing directions, a board that snaps ---- */
+
+const LIVE = !!(process.env.CHROME || process.env.PLAYWRIGHT_DIR);
+let browser = null;
+before(async () => {
+  if (LIVE) browser = await (await import("./playwright-launch.mjs")).launchBrowser();
+});
+after(async () => void (await browser?.close()));
+
+test("browser: a card dragged to a side reaches a column that was off screen, left to right and right to left, snapping or not", { skip: !LIVE && "set CHROME for the browser lane" }, async () => {
+  const kit = readFileSync(new URL("../src/sidebar-pages/kit.css", import.meta.url), "utf8");
+  const col = (i) => `<section class="u-kcol" data-col="s${i}"><header>Stage ${i}</header><article class="u-kcard" data-id="c${i}">Card ${i}</article></section>`;
+  for (const dir of ["ltr", "rtl"]) {
+    for (const snap of ["none", "x proximity", "x mandatory"]) {
+      const what = `${dir}, scroll-snap-type ${snap}`;
+      const page = await browser.newPage({ viewport: { width: 560, height: 700 } });
+      await page.setContent(`<!doctype html><html dir="${dir}" data-frame="tablet"><head><style>${kit}
+        .u-kanban { scroll-snap-type: ${snap}; scroll-behavior: smooth; } .u-kcol { scroll-snap-align: start; }</style></head>
+        <body><div class="u-kanban">${[0, 1, 2, 3, 4, 5].map(col).join("")}</div></body></html>`);
+      await page.evaluate(`window.moves = []; (${makeUi.toString()})().kanban(document.querySelector(".u-kanban"), { onMove: (...a) => moves.push(a) });
+        for (const c of document.querySelectorAll(".u-kcard")) c.draggable = false;`); // As iPadOS: no drag of the browser's own.
+      const card = await page.locator('[data-id="c0"]').boundingBox();
+      const y = card.y + card.height / 2;
+      await page.mouse.move(card.x + card.width / 2, y);
+      await page.mouse.down();
+      const x = dir === "rtl" ? 6 : 554;
+      await page.mouse.move(x, y, { steps: 6 });
+      await page.waitForFunction(() => document.querySelector('[data-col="s5"]').getAttribute("data-drop") === "true", null, { timeout: 10000 });
+      await page.mouse.up();
+      assert.deepEqual(await page.evaluate(() => moves.map((m) => m.slice(0, 2))), [["c0", "s5"]], what);
+      const at = () => page.evaluate(() => document.querySelector(".u-kanban").scrollLeft);
+      const end = await at();
+      assert.ok(dir === "rtl" ? end < -500 : end > 500, `${what}: scrolled to ${end}`);
+      await page.waitForTimeout(150);
+      assert.equal(await at(), end, `${what}: still once let go`);
+      assert.equal(await page.evaluate(() => document.querySelector(".u-kanban").style.scrollSnapType), "", what);
+      await page.close();
+    }
+  }
 });
