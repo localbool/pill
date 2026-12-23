@@ -1940,8 +1940,11 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
    * clocks (`isPostDragPress`): as the browser stamped the lift, and as the page got to it. Never dragged: never.
    */
   let draggedAt: DragLiftClock = { stamp: Number.NEGATIVE_INFINITY, seen: Number.NEGATIVE_INFINITY };
+  // The panel drawn, a memo: an effect runs again whenever what it reads was read again, the same panel or not, and a
+  // record read again mid-drag (a note come in, a new address) took the sheet from under the finger that held it.
+  const drawnSheet = createMemo(() => (notesShown() ? sheetEl() : null));
   createEffect(
-    () => (notesShown() ? sheetEl() : null),
+    drawnSheet,
     (el) => {
       if (!el) {
         // Put away (Hide, its button, pulled away, the width's own default) or not drawn (Compare): nothing is kept of

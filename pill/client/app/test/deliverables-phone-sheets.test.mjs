@@ -8,6 +8,7 @@
 //     left, and whole is whole on a phone (all of the body but 8px), not the phone's taller half. Whole, the 8px it
 //     leaves and its corners show the surface's ground: the file is cut to under them once the sheet is there, and is
 //     whole again under a finger.
+//   - A note that comes in while a finger holds it (the record read again under it) never takes it from that finger.
 //   - Taken while it is still on its way (a press on its grab still easing it up, a short lift still springing back),
 //     it stays where it is under the finger, and its other height is counted from where it rests: mid-press it goes on
 //     down to half, exactly; mid-spring-back, pulled down, it is put away (Review 1 #30808 P2-2). With less motion
@@ -33,6 +34,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { openApp } from "./browser.mjs";
 import { seedShowcase } from "../demo/deliverables-showcase.mjs";
+import { cmd } from "./deliverables-seed.mjs";
 
 const J = JSON.stringify;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -404,6 +406,48 @@ test("the phone's Notes sheet under a finger: it follows, comes back, steps betw
     // And it opens again at half, by its button.
     await openNotes(app);
     assertAt(await app.run(SHEET), "half", "opened again");
+  } catch (e) {
+    throw await traced(app, e);
+  } finally {
+    await app.close();
+  }
+});
+
+// The drag was wired again each time the deliverable's record was read again, the same sheet or not: a note, a revision or
+// a new address coming in under a finger let go of the sheet there, and the rest of that finger's way did nothing.
+test("a note that comes in while a finger holds the phone's Notes sheet leaves it with the finger", { timeout: 300_000 }, async () => {
+  const app = await openApp({ width: 1440, height: 900 });
+  try {
+    const w = await seedShowcase(app.hub, { log: () => {} });
+    await sleep(600);
+    await phone(app);
+    await open(app, w.project, w.files.xlsx.deliverable, ".dlv-grid td");
+    await openNotes(app);
+    await rested(app);
+    let s = await app.run(SHEET);
+    assertAt(s, "half", "opened");
+    await finger(app, s.grab.x, s.grab.y, -200);
+    await app.until(`document.querySelector(${J(SURFACE)}).dataset.sheet === "full"`, 3_000);
+    await rested(app);
+    s = await app.run(SHEET);
+    assertAt(s, "full", "pulled up");
+
+    await finger(app, s.grab.x, s.grab.y, 40, { steps: 10, ms: 30, held: true });
+    const held = await app.run(SHEET);
+    assert.ok(held.settled && followed(held.pulled, 40), `held by the finger (${J(held)})`);
+    const words = "Come in under a finger.";
+    cmd(app.hub, "deliverable.note_add", { deliverable: w.files.xlsx.deliverable, revision: w.files.xlsx.head, selector: { kind: "whole" }, body: words, send: true }, w.thread);
+    await app.until(`document.querySelector(${J(NOTES)})?.textContent.includes(${J(words)})`, 15_000);
+    await sleep(200);
+    const after = await app.run(SHEET);
+    step(`a note came in under the finger: ${J(after)}`);
+    assert.ok(after.settled && after.pulled === held.pulled, `still the finger's, where it held it (${J({ held, after })})`);
+    // And the same finger takes it on: down past the threshold, to half.
+    await draw(app, s.grab.x, s.grab.y + 40, s.grab.y + 200);
+    await lift(app);
+    await app.until(`document.querySelector(${J(SURFACE)}).dataset.sheet === "half"`, 3_000);
+    await rested(app);
+    assertAt(await app.run(SHEET), "half", "drawn on down by the same finger");
   } catch (e) {
     throw await traced(app, e);
   } finally {
