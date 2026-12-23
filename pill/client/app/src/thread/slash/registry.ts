@@ -20,6 +20,8 @@ export interface SlashContext {
   settled: boolean;
   /** The composer's words as they stand, the `/query` taken out. */
   draft: string;
+  /** Whether the words take chips now: false while a queued message is edited (its edit carries words only). */
+  chips?: boolean;
 }
 
 /** What a command may do to the composer and the app: handed to `run` by the composer that drew the list. */
@@ -38,6 +40,8 @@ export interface SlashEffects {
   settleIdle(project: string | null): void;
   /** Opens the snippets of this place; `saveDraft`: with the words in the composer ready to save as a new one. */
   openSnippets(opts?: { saveDraft?: boolean }): void;
+  /** Opens the vault's picker over the composer: the entry picked goes in as a chip where the caret stands. */
+  openVaultPicker(): void;
   toast(text: string): void;
   /** Gives the words the focus back. */
   focus(): void;
@@ -88,7 +92,7 @@ export function registerSlashCommand(cmd: SlashCommand): () => void {
 }
 
 /**
- * Adds a provider (the `/vault` picker's, say); the returned call takes it out again. The composer keeps the list in a
+ * Adds a provider (a View's own commands, say); the returned call takes it out again. The composer keeps the list in a
  * memo of the context it is drawn for (its thread, project, pin and settle state): a provider is asked again whenever
  * that context changes or any command or provider comes or goes (`onSlashRegistryChange`), not on each keystroke, so
  * what it makes must not depend on the words typed. `ctx.draft` is empty when the list is made; a command's `run` is
@@ -111,7 +115,7 @@ export function onSlashRegistryChange(f: () => void): () => void {
 }
 
 /** The slugs the app's own commands and the snippets' manager take: never a snippet's. */
-export const RESERVED_SLUGS: readonly string[] = ["model", "handoff", "brief", "pin", "settle", "snippet"];
+export const RESERVED_SLUGS: readonly string[] = ["model", "handoff", "brief", "vault", "pin", "settle", "snippet"];
 
 /** What `/handoff` puts in: the parts of a handoff, each to fill in. */
 export const HANDOFF_SCAFFOLD = ["Handoff", "Decisions & state: {{cursor}}", "Changed files & receipts: ", "Blockers & next step: "].join("\n");
@@ -146,6 +150,15 @@ export const BUILT_IN_SLASH: readonly SlashCommand[] = [
     keywords: ["brief", "goal", "scope", "done", "spec"],
     icon: "i-doc",
     run: (_c, fx) => fx.insert(BRIEF_SCAFFOLD),
+  },
+  {
+    id: "vault",
+    slug: "vault",
+    title: "Attach from vault",
+    keywords: ["vault", "secret", "password", "card", "api", "key", "totp", "credential"],
+    icon: "i-lock",
+    when: (c) => c.chips !== false,
+    run: (_c, fx) => fx.openVaultPicker(),
   },
   {
     id: "pin",

@@ -13,7 +13,7 @@ import { withoutCitations } from "../dictation/cite";
 import { withoutDictationSignature } from "../dictation/signature";
 import { chipLabel } from "../attach/userText";
 import { codeSpans, kindOfId } from "../attach/entityIds";
-import { attChip, fileChip, formatChip, refChip } from "./composerModel";
+import { attChip, fileChip, formatChip, refChip, vaultChip, vaultNameOf } from "./composerModel";
 
 /** What the thread holds that the history is read from. */
 export interface HistorySource {
@@ -59,8 +59,8 @@ export interface HistoryPage {
   oldestSeq: number | null;
 }
 
-/** A hub link to an entity, an upload or a file: `[label](pill-ref://…)`, `![label](pill-att://…)`. */
-const LINK = /(!?)\[((?:\\.|[^\]\\\n])*)\]\((pill-(ref|att|file):\/\/[^)\s]+)\)/g;
+/** A hub link to an entity, an upload or a file, or a vault chip's: `[label](pill-ref://…)`, `![label](pill-att://…)`. */
+const LINK = /(!?)\[((?:\\.|[^\]\\\n])*)\]\((pill-(ref|att|file|vault):\/\/[^)\s]+)\)/g;
 
 /** A node's id as the record writes it (`files/fileLinks.ts`). */
 const NODE_ID = /^nod_[0-7][0-9A-HJKMNP-TV-Z]{25}$/;
@@ -74,6 +74,10 @@ function tokenOf(label: string, href: string, scheme: string): string | null {
   if (scheme === "att") {
     const m = /^pill-att:\/\/(att_[0-7][0-9A-HJKMNP-TV-Z]{25})\/?$/.exec(href);
     return m ? formatChip(attChip(m[1]!, chipLabel(label, "att"))) : null;
+  }
+  if (scheme === "vault") {
+    const name = vaultNameOf(href.slice("pill-vault://".length));
+    return name ? formatChip(vaultChip(name, chipLabel(label, "vault"))) : null;
   }
   // As `files/fileLinks.ts` reads one: the node empty (the thread's own machine) or a node's id, the path whole, decoded
   // and with no control character. Anything else is no file link the hub wrote: left as written.
@@ -92,7 +96,11 @@ function tokenOf(label: string, href: string, scheme: string): string | null {
 /** The hub's links written back as the composer's tokens, outside code (a link quoted in code stays as written). */
 export function linksAsTokens(text: string): string {
   if (!text.includes("](pill-")) return text;
-  const swap = (s: string) => s.replace(LINK, (all, _bang: string, label: string, href: string, scheme: string) => tokenOf(label, href, scheme) ?? all);
+  const swap = (s: string) => s.replace(LINK, (all, bang: string, label: string, href: string, scheme: string) => {
+      const token = tokenOf(label, href, scheme);
+      // A `!` typed right before a vault chip is the sentence's own.
+      return token === null ? all : scheme === "vault" ? bang + token : token;
+    });
   let out = "";
   let at = 0;
   for (const span of codeSpans(text)) {

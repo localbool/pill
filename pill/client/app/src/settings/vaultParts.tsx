@@ -6,8 +6,8 @@
 import { Show, createEffect, createMemo, createRoot, createSignal, onCleanup, runWithOwner, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { BRAND_NAMES, SYNC_STATE_WORDS, cardMetaOf, expiryText, isVaultProvider, kindOf, sourcesOf } from "@pill/sync";
-import type { CardMeta, SyncState, VaultEntry, VaultSource } from "@pill/sync";
-import { lineDown, link, read, status, useRowsLoaded } from "../sync";
+import type { CardMeta, SecretKind, SyncState, VaultEntry, VaultSource } from "@pill/sync";
+import { lineDown, link, read, status, useRow, useRowsLoaded } from "../sync";
 import { Ic } from "../ui";
 
 /** A `secrets.list` entry as the hub wrote it, read: a name it may take, a known kind, safe metadata. */
@@ -170,6 +170,26 @@ export function vaultEntry(name: string): VaultEntry | null {
   const all = entries();
   if (all === null) void refreshVault();
   return all?.find((e) => e.name === name) ?? null;
+}
+
+/** Whether the member signed in may add to the vault: the owner alone, as the hub holds it (`vault_owner_only`). */
+export function useVaultOwner(): () => boolean {
+  const me = useRow("member", () => status()?.member ?? null);
+  return () => me()?.role === "owner";
+}
+
+/**
+ * An entry's kind by its name, for a chip that carries the name alone (a draft given back, a message): null until the
+ * vault is read (once, when nothing has read it yet), and for a name it no longer holds.
+ */
+export function useVaultKind(name: () => string | null): () => SecretKind | null {
+  createEffect(name, (n) => {
+    if (n && untrack(entries) === null && !untrack(fault)) void refreshVault();
+  });
+  return () => {
+    const n = name();
+    return n ? (entries()?.find((e) => e.name === n)?.kind ?? null) : null;
+  };
 }
 
 export { KIND_ICON, KindChip } from "../asks/SecretKindChip";

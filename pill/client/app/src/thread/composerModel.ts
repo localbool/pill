@@ -8,6 +8,10 @@
 //   [[pill:file:<node_or_empty>:<path>]]  a file on a node (also in `files`)
 //   [[pill:paste:<sp_id>]]             a long paste kept with the draft (`smartPaste.ts`): this device's own,
 //                                      never sent as it is (its words take its place as the message goes)
+//   [[pill:vault:<name>:<label>]]      an entry of the vault, by its name and what it is called (the label left out
+//                                      where it is the name): never its value, nor any part of one. The draft's own
+//                                      form: a message goes with a link in its place (`vaultsAsLinks`), which reads
+//                                      in words to every harness
 //
 // A quote (a passage cited from a thread or a deliverable) is no token: it goes
 // as the plain Markdown every harness reads, a blockquote on its own line with
@@ -40,7 +44,7 @@ export interface Chip {
 
 export type Value = Array<string | Chip>;
 
-export type ChipType = "ref" | "att" | "file" | "quote" | "paste";
+export type ChipType = "ref" | "att" | "file" | "quote" | "paste" | "vault";
 
 /** The ref kinds the wire takes. */
 export const REF_KINDS: readonly string[] = ENTITY_KINDS;
@@ -68,15 +72,48 @@ export function formatChip(c: Pick<Chip, "type" | "value" | "label" | "data">): 
   if (c.type === "file") return `[[pill:file:${String(c.data?.node ?? "")}:${cleanName(String(c.data?.path ?? c.value))}]]`;
   if (c.type === "quote") return citationBlock({ id: "", excerpt: c.label, comment: String(c.data?.comment ?? "") });
   if (c.type === "paste") return `[[pill:paste:${c.value}]]`;
+  if (c.type === "vault") {
+    const label = cleanVaultLabel(c.label);
+    // A label's own `]` at its end stands off the token's `]]`, so it is read back whole.
+    return `[[pill:vault:${vaultPath(c.value)}${label && label !== c.value ? `:${label}${label.endsWith("]") ? " " : ""}` : ""}]]`;
+  }
   return c.label;
 }
+
+/** A name the hub may keep an entry under (`secret_name_ok`; a synced one's holds `/`): no space, no control character. */
+export const vaultNameOk = (name: string): boolean => name.length > 0 && name.length <= 128 && !/[\s\p{Cc}\p{Cs}]/u.test(name);
+
+/** A vault entry's name as a token or a link's address holds it: percent-encoded, its `/` kept to read by. */
+export const vaultPath = (name: string): string =>
+  encodeURIComponent(name)
+    .replace(/%2F/g, "/")
+    .replace(/[!'()*~]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+
+/** The name `vaultPath` wrote, or null when it is none the hub may keep. */
+export function vaultNameOf(path: string): string | null {
+  try {
+    const name = decodeURIComponent(path);
+    return vaultNameOk(name) ? name : null;
+  } catch {
+    return null;
+  }
+}
+
+/** What an entry is called, on one line, with nothing that would end its token early or open code around it. */
+export const cleanVaultLabel = (label: string): string =>
+  label
+    .replace(/[\s\p{Cc}]+/gu, " ")
+    .replace(/`/g, "'")
+    .replace(/\[(?=\[)/g, "[ ")
+    .replace(/\](?=\])/g, "] ")
+    .trim();
 
 /**
  * Every token in words, in one pass. A token ends at the first `]]` on its line, as the hub reads it
  * (`inline_chips`): a single `]` is part of a name or a path (`report[1].pdf`, `app/[id]/page.tsx`). Kinds and ids are
  * checked; anything else stays words.
  */
-export const TOKEN = /\[\[pill:(ref|att|file|paste):([^\n]*?)\]\]/g;
+export const TOKEN = /\[\[pill:(ref|att|file|paste|vault):([^\n]*?)\]\]/g;
 
 export interface ParsedRef {
   t: "ref";
@@ -97,7 +134,13 @@ export interface ParsedPaste {
   t: "paste";
   id: string;
 }
-export type ParsedToken = ParsedRef | ParsedAtt | ParsedFile | ParsedPaste;
+/** An entry of the vault: the name it is asked for by, and what it is called. */
+export interface ParsedVault {
+  t: "vault";
+  name: string;
+  label: string;
+}
+export type ParsedToken = ParsedRef | ParsedAtt | ParsedFile | ParsedPaste | ParsedVault;
 
 const ATT_ID = /^att_[0-7][0-9A-HJKMNP-TV-Z]{25}$/;
 /** A long paste's id (`smartPaste.ts` `pasteId`). */
@@ -107,6 +150,10 @@ export const PASTE_ID = /^sp_[a-z0-9]+$/i;
 export function readToken(type: string, body: string): ParsedToken | null {
   if (type === "paste") return PASTE_ID.test(body) ? { t: "paste", id: body } : null;
   const at = body.indexOf(":");
+  if (type === "vault") {
+    const name = vaultNameOf(at < 0 ? body : body.slice(0, at));
+    return name ? { t: "vault", name, label: (at < 0 ? "" : cleanVaultLabel(body.slice(at + 1))) || name } : null;
+  }
   if (at < 0) return null;
   const head = body.slice(0, at);
   const rest = body.slice(at + 1);
@@ -153,6 +200,57 @@ export function attChip(id: string, name: string, mime = ""): Chip {
 
 export function fileChip(node: string, path: string): Chip {
   return { type: "file", value: `${node}:${path}`, label: baseName(path), data: { node, path } };
+}
+
+/**
+ * An entry of the vault put among the words: its name, what it is called and its kind (its mark). What it holds is not
+ * known here, so nothing of it is ever in a draft, on the clipboard or in a message.
+ */
+export function vaultChip(name: string, label: string, kind?: string): Chip {
+  return { type: "vault", value: name, label: cleanVaultLabel(label) || name, data: kind ? { kind } : {} };
+}
+
+/** A name or a label as a link's words hold it (the hub's `link_words`): what would end them early escaped. */
+const linkWords = (s: string): string => s.replace(/`/g, "%60").replace(/[\\[\]()]/g, "\\$&");
+
+/** An entry of the vault as a message carries it: `[vault: GitHub (GITHUB)](pill-vault://GITHUB)`. */
+export function vaultLink(name: string, label: string): string {
+  const called = cleanVaultLabel(label);
+  return `[vault: ${called && called !== name ? `${linkWords(called)} (${linkWords(name)})` : linkWords(name)}](pill-vault://${vaultPath(name)})`;
+}
+
+/**
+ * Words with each vault chip's token written as a link, as a message goes: an agent on any harness reads what the entry
+ * is called and the name to ask for it by, with nothing asked of the hub. Every other token stays.
+ */
+export function vaultsAsLinks(text: string): string {
+  if (!text.includes("[[pill:vault:")) return text;
+  let out = "";
+  let at = 0;
+  for (const tok of tokensIn(text)) {
+    if (tok.t !== "vault") continue;
+    out += text.slice(at, tok.start) + vaultLink(tok.name, tok.label);
+    at = tok.end;
+  }
+  return out + text.slice(at);
+}
+
+/** A vault chip in a message, as `vaultLink` writes it. */
+const VAULT_LINK = /\[vault: (?:\\.|[^\]\\\n])*\]\(pill-vault:\/\/[^)\s]+\)/g;
+
+/**
+ * Words without the vault chips in them, for what looks for a secret typed there (`looksSecret`): an entry's name
+ * (`npm_PUBLISH_TOKEN_1`) has a secret's shape and is none.
+ */
+export function withoutVaultChips(text: string): string {
+  let out = "";
+  let at = 0;
+  for (const tok of tokensIn(text)) {
+    if (tok.t !== "vault") continue;
+    out += `${text.slice(at, tok.start)} `;
+    at = tok.end;
+  }
+  return (out + text.slice(at)).replace(VAULT_LINK, " ");
 }
 
 /** A quote's words cut to about `most` characters, for a title or a label (never the excerpt itself). */
@@ -223,7 +321,7 @@ export function makeCodec(titleOf: (kind: string, id: string) => string = () => 
         continue;
       }
       if (tok.start > at) out.push(text.slice(at, tok.start));
-      out.push(tok.t === "ref" ? refChip(tok.kind, tok.id, titleOf(tok.kind, tok.id)) : tok.t === "att" ? attChip(tok.id, tok.name) : fileChip(tok.node, tok.path));
+      out.push(tok.t === "vault" ? vaultChip(tok.name, tok.label) : tok.t === "ref" ? refChip(tok.kind, tok.id, titleOf(tok.kind, tok.id)) : tok.t === "att" ? attChip(tok.id, tok.name) : fileChip(tok.node, tok.path));
       at = tok.end;
     }
     if (at < text.length) out.push(text.slice(at));

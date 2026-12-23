@@ -117,3 +117,42 @@ html[data-u-at="phone"] .pm-sheet.u-sheet-in{height:86dvh}
 /* A finger's Prompt label stands as far off its composer as Title's and Slug's from theirs (Opus final polish F3). */
 @media (pointer:coarse){.u-field.snp-pf{gap:10px}}
 .phn .u-field.snp-pf{gap:10px}
+
+/* The vault's picker (`/vault`): the `/` list's popover, a field over the rows and Add under them. Only the rows scroll,
+   so Add is always in reach; each row its mark, its name and, under it, its tokens. */
+.mnp.slp.vpk{display:flex;flex-direction:column}
+.vpk-c{display:flex;flex:1 1 auto;flex-direction:column;min-height:0}
+.vpk-f{display:flex;flex:none;align-items:center;gap:8px;height:36px;margin:8px 8px 4px;padding:0 12px;border-radius:var(--u-r-pill,999px);
+  background:var(--ground)}
+.vpk .um-int-ic.vt-mk{background:color-mix(in srgb,var(--text) 8%,transparent)}
+.vpk-f>.ic{flex:none;color:var(--text-2)}
+.vpk-f>input{flex:1 1 auto;min-width:0;height:100%;padding:0;border:0;outline:0;background:none;color:var(--text);font:var(--t-ui)}
+.vpk-f>input::placeholder{color:var(--text-2)}
+.vpk-f>input::-webkit-search-cancel-button{display:none}
+.vpk-n{flex:none;color:var(--text-2);font:var(--t-ui);font-size:12px}
+.vpk-l{display:flex;flex:0 1 auto;flex-direction:column;order:2;min-height:0;outline:0}
+.vpk-s{flex:0 1 auto;min-height:0;padding:0 4px;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:none;
+  -webkit-mask-image:linear-gradient(to bottom,#000 calc(100% - 12px),transparent);mask-image:linear-gradient(to bottom,#000 calc(100% - 12px),transparent)}
+/* Room under the last row for the fade, so none is ever dimmed at the list's end. */
+.vpk-s:not(:empty){padding-bottom:12px;scroll-padding-block:0 12px}
+.vpk-s::-webkit-scrollbar{display:none}
+.bd .mnp .mni.vpk-r:not([hidden]){display:flex;flex:none;gap:12px;min-height:48px;padding:0 12px 0 8px;border-radius:var(--u-r-pill,999px)}
+.vpk-t{display:flex;flex:1 1 auto;flex-direction:column;min-width:0}
+.vpk-t>.pkn{overflow:hidden;line-height:20px;text-overflow:ellipsis;white-space:nowrap}
+.vpk-k{display:flex;align-items:baseline;gap:8px;height:16px;min-width:0;color:var(--text-2);font:var(--t-ui);font-size:12px;line-height:16px;white-space:nowrap}
+.vpk-k>span{flex:none}
+.vpk-k>code{min-width:0;overflow:hidden;font-family:var(--pd-mono);font-size:12px;text-overflow:ellipsis}
+.bd .mnp .mni.vpk-add:not([hidden]){min-height:44px;margin:4px}
+.vpk-m{display:inline-grid;flex:none;place-items:center;width:28px;height:28px;color:var(--text-2)}
+.mni[data-highlighted] :is(.vpk-m,.vpk-k){color:var(--text)}
+.vpk-x{display:flex;order:1;align-items:center;justify-content:center;gap:12px;min-height:64px;padding:0 16px;color:var(--text-2);font:var(--t-ui)}
+@media (pointer:coarse){
+  .vpk-f{height:44px}
+  .vpk-f>input{font-size:16px}
+  .vpk-x .u-btn{min-height:44px}
+}
+.phn .vpk-f{height:44px}
+.phn .vpk-f>input{font-size:16px}
+
+/* An entry of the vault in the words, being written and sent: a pill, its kind's mark and what it is called. */
+.ech[data-vault]{padding-inline:8px 10px;border-radius:var(--u-r-pill,999px)}

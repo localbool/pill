@@ -3,8 +3,12 @@
 // for it by is made from the name and shown under it; it is changed only by who wants to. The value typed is kept in its
 // own field until the hub answers, then emptied; closing the sheet empties it too, at any time: an answer that comes
 // after belongs to the sheet that closed, never to one opened since. A name kept already is never written over unasked.
+//
+// Settings opens it for one kind. Opened from anywhere else (`openVaultAdd`: the ⌘K palette, the composer's `/vault`),
+// it stands over the screen shown and its kind is picked in it; from a composer, what was saved goes in there as a
+// chip: its name, what it is called and its kind, and nothing of what it holds.
 
-import { Show, createSignal, onCleanup } from "solid-js";
+import { Show, createSignal, onCleanup, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { buildPayload, nameFromLabel, payloadText, secretNameOk } from "@pill/sync";
 import type { SecretKind } from "@pill/sync";
@@ -12,10 +16,13 @@ import { send } from "../sync";
 import { Ic, str } from "../ui";
 import { Confirm, Sheet } from "../kit/Sheet";
 import { Btn } from "../kit/Button";
+import { Seg } from "../kit/Field";
 import { toast } from "../kit/Toast";
 import { TypedSecretFields } from "../secret-form/TypedSecretFields";
 import type { TypedSecretHandle } from "../secret-form/TypedSecretFields";
 import { plainWords } from "../shell/refusals";
+import { vaultChip } from "../thread/composerModel";
+import type { ComposerHold } from "../thread/composerHold";
 import { NO_LINE, lineUp, refreshVault, vaultEntries } from "./vaultParts";
 import { FieldWhy } from "./vaultForm";
 
@@ -26,8 +33,35 @@ const TITLES: Readonly<Partial<Record<SecretKind, { add: string; like: string }>
   totp: { add: "Add one-time code", like: "AWS root" },
 };
 
+/** The kinds picked between, where the sheet was opened for none. */
+const KINDS: ReadonlyArray<{ value: SecretKind; name: string }> = [
+  { value: "password", name: "Password" },
+  { value: "card", name: "Card" },
+  { value: "api_key", name: "API key" },
+  { value: "totp", name: "One-time code" },
+];
+
+/** An entry just saved, by what names it alone. */
+export interface SavedEntry {
+  name: string;
+  label: string;
+  kind: SecretKind;
+}
+
+export interface AddSheetProps {
+  /** Open while it is given: the kind added, or (`pick`) the one it opens on. */
+  kind: SecretKind | null;
+  /** The kind is picked in the sheet. */
+  pick?: boolean;
+  /** What is saved goes into the composer it was opened from: said by its title. */
+  attaches?: boolean;
+  /** The hub took it, the sheet still open: told before `onClose`. */
+  onSaved?: (saved: SavedEntry) => void;
+  onClose: () => void;
+}
+
 /** The sheet that adds one entry of `kind`, open while it is given. */
-export function AddSheet(props: { kind: SecretKind | null; onClose: () => void }): JSX.Element {
+export function AddSheet(props: AddSheetProps): JSX.Element {
   const [label, setLabel] = createSignal("");
   const [name, setName] = createSignal("");
   const [named, setNamed] = createSignal(false);
@@ -40,8 +74,17 @@ export function AddSheet(props: { kind: SecretKind | null; onClose: () => void }
   // A name kept already, asked about before anything is sent: Replace it (`replace: true`), or keep it and rename.
   const [replacing, setReplacing] = createSignal("");
   let fields: TypedSecretHandle | undefined;
-  const kindNow = (): SecretKind => props.kind ?? "password";
-  const title = () => TITLES[kindNow()]?.add ?? "Add secret";
+  // The kind picked in the sheet (`pick`), until it closes.
+  const [picked, setPicked] = createSignal<SecretKind | null>(null);
+  const kindNow = (): SecretKind => (props.pick ? picked() : null) ?? props.kind ?? "password";
+  const title = () => (props.pick ? "Add to vault" : (TITLES[kindNow()]?.add ?? "Add secret"));
+  /** Another kind picked: its own fields, empty. What was typed in the last one's is emptied, never carried over. */
+  const pickKind = (k: SecretKind) => {
+    if (busy()) return;
+    fields?.wipe();
+    setWhy("");
+    setPicked(k);
+  };
   const nameNow = () => (named() ? name() : nameFromLabel(label()));
   const reset = () => {
     fields?.wipe();
@@ -54,6 +97,7 @@ export function AddSheet(props: { kind: SecretKind | null; onClose: () => void }
     setReplacing("");
     setNaming(false);
     setBusy(false);
+    setPicked(null);
   };
   // Which opening of the sheet an answer belongs to.
   let session = 0;
@@ -69,7 +113,8 @@ export function AddSheet(props: { kind: SecretKind | null; onClose: () => void }
     setNameWhy("");
     setLabelWhy("");
     const n = nameNow().trim();
-    const built = buildPayload(kindNow(), fields?.read() ?? {});
+    const kind = kindNow();
+    const built = buildPayload(kind, fields?.read() ?? {});
     if (!label().trim() && !n) setLabelWhy("Required");
     else if (!secretNameOk(n)) (setNaming(true), setNameWhy(n ? "Letters, digits and _ . - only" : "Required"));
     if (!built.ok) {
@@ -92,11 +137,12 @@ export function AddSheet(props: { kind: SecretKind | null; onClose: () => void }
     const called = label().trim() || n;
     setBusy(true);
     try {
-      const a = await send("secret.save", { name: n, kind: kindNow(), ...(label().trim() ? { label: label().trim() } : {}), value, ...(replace ? { replace: true } : {}) }).answer;
+      const a = await send("secret.save", { name: n, kind, ...(label().trim() ? { label: label().trim() } : {}), value, ...(replace ? { replace: true } : {}) }).answer;
       if (a.ok) {
         void refreshVault(true);
         // Closed while it was out: kept all the same, so it is said.
-        if (mine !== session) return void toast({ text: `${called} saved` });
+        if (mine !== session) return void toast({ text: props.onSaved ? `${called} saved to vault` : `${called} saved` });
+        props.onSaved?.({ name: n, label: called, kind });
         close();
         return;
       }
@@ -123,7 +169,17 @@ export function AddSheet(props: { kind: SecretKind | null; onClose: () => void }
   return (
     <Sheet
       open={!!props.kind}
-      title={title()}
+      title={
+        <Show when={props.attaches} fallback={title()}>
+          <span class="vt-add-h">
+            <span>{title()}</span>
+            <span class="u-chip vt-att">
+              <Ic i="i-clip" class="u-ic" />
+              Attaches to composer
+            </span>
+          </span>
+        </Show>
+      }
       onClose={close}
       class="vt-add"
       initialFocus=".vt-add .vf-in"
@@ -139,12 +195,15 @@ export function AddSheet(props: { kind: SecretKind | null; onClose: () => void }
       <form
         class="vt-add-f"
         novalidate
-        autocomplete={props.kind === "card" ? "on" : "off"}
+        autocomplete={kindNow() === "card" ? "on" : "off"}
         onSubmit={(e) => {
           e.preventDefault();
           void save();
         }}
       >
+        <Show when={props.pick}>
+          <Seg label="Kind" class="vt-seg vt-kinds" value={kindNow()} options={KINDS} onChange={pickKind} disabled={busy()} />
+        </Show>
         <div class="u-field vf-f" data-state={labelWhy() ? "error" : undefined}>
           <label for="vt-label">Name</label>
           <div class="vf-box">
@@ -189,7 +248,7 @@ export function AddSheet(props: { kind: SecretKind | null; onClose: () => void }
             <FieldWhy id="vt-name-h" why={nameWhy()} />
           </div>
         </Show>
-        <Show when={props.kind} keyed>
+        <Show when={props.kind ? kindNow() : null} keyed>
           {(k) => <TypedSecretFields kind={k} id="vt-add" busy={busy()} handleRef={(h) => (fields = h)} onEnter={() => void save()} />}
         </Show>
         <p class="u-note fault" role="alert" hidden={!why()}>
@@ -213,5 +272,34 @@ export function AddSheet(props: { kind: SecretKind | null; onClose: () => void }
         }}
       />
     </Sheet>
+  );
+}
+
+// ---- Opened from anywhere (the ⌘K palette, the composer's /vault) ----
+
+/** Open while set: with the composer it was opened from, or none. */
+const [asked, setAsked] = createSignal<{ hold: ComposerHold | null } | null>(null, { ownedWrite: true });
+
+/** Opens the sheet over the screen shown. `hold`: the composer what is saved goes into. */
+export const openVaultAdd = (hold: ComposerHold | null): void => void setAsked({ hold });
+
+/** The one sheet `openVaultAdd` opens, mounted by the app's frame. */
+export function VaultAddHost(): JSX.Element {
+  return (
+    <AddSheet
+      kind={asked() ? "password" : null}
+      pick
+      attaches={!!asked()?.hold}
+      onSaved={(e) => {
+        const attached = untrack(asked)?.hold?.attach(vaultChip(e.name, e.label, e.kind)) ?? false;
+        toast(attached ? "Saved & attached to composer" : `${e.label} saved to vault`);
+      }}
+      onClose={() => {
+        const hold = untrack(asked)?.hold;
+        setAsked(null);
+        // Once the sheet let the page go (it is inert until then): the words, the caret where it was or after the chip.
+        if (hold) requestAnimationFrame(() => hold.focus());
+      }}
+    />
   );
 }

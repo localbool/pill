@@ -50,6 +50,8 @@ export interface PaletteContext {
    * Ctrl+N for a window of its own (`shell/newShortcut.ts`), so there the palette shows no key caps it cannot keep.
    */
   newShortcutWorks: boolean;
+  /** An entry can be added to the vault from here (`feat:composer_superpowers`, with the composer's own `/vault`), by the owner. */
+  vaultAdd?: boolean;
 }
 
 /** What a command does to the app: Search.tsx's, a test's stand-ins. */
@@ -71,6 +73,8 @@ export interface PaletteEffects {
   settleIdle(project: string | null, exclude: readonly string[]): void;
   newDiscussion(project: string | null): void;
   openSettings(project: string | null): void;
+  /** Opens the vault's Add over the screen shown; saved, it goes into the composer the palette was opened from, if any. */
+  addToVault(): void;
   toast(text: string): void;
 }
 
@@ -213,6 +217,14 @@ export const BUILT_IN: readonly PaletteCommand[] = [
     keywords: ["new", "discussion", "thread", "start", "compose", "write"],
     icon: "i-compose",
     run: (c, fx) => fx.newDiscussion(c.project),
+  },
+  {
+    id: "vault.add",
+    title: "Add item to vault",
+    keywords: ["vault", "secret", "password", "card", "api", "key", "totp", "otp", "add", "new", "credential"],
+    icon: "i-lock",
+    when: (c) => c.vaultAdd === true,
+    run: (_c, fx) => fx.addToVault(),
   },
   {
     id: "threads.settle-idle",

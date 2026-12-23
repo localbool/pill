@@ -51,6 +51,10 @@ import { openDeliverable } from "../thread/DeliverableCard";
 import { findMoveRows, moveRows } from "../thread/blocks";
 import { moveThreadSaid } from "../thread/MoveTo";
 import type { MoveRow } from "../thread/blocks";
+import { focusedComposer } from "../thread/composerHold";
+import type { ComposerHold } from "../thread/composerHold";
+import { openVaultAdd } from "../settings/VaultAdd";
+import { useVaultOwner } from "../settings/vaultParts";
 import { listDeliverables } from "../deliverables/hubBridge";
 import { openView, useViewsLoaded } from "../views/data";
 import { viewName } from "../views/model";
@@ -59,7 +63,14 @@ import { SyncChromeStatus, SyncHeadLine, SyncOfflineBar } from "../shell/Initial
 import { terminalAway, terminalOffered } from "../terminal/offered";
 import { sessionLabel, terminalSessions } from "../terminal/sessions";
 
-const [open, setOpen] = createSignal(false, { ownedWrite: true });
+const [open, setOpenNow] = createSignal(false, { ownedWrite: true });
+/** The composer the member was writing in as the palette opened, if any: what "Add item to vault" attaches to. */
+let openedFrom: ComposerHold | null = null;
+/** Opens or closes the palette. Which composer has the focus is read first: the palette's own field takes it at once. */
+const setOpen = (on: boolean): void => {
+  if (on && !open()) openedFrom = focusedComposer();
+  setOpenNow(on);
+};
 export { open as searching, setOpen as setSearching };
 
 /** The screens search goes to by name (16a's `goto` part). */
@@ -111,6 +122,7 @@ const besideWas = new Map<string, Beside>();
 
 /** The palette's commands' effects on the app (`commands.ts`). */
 const EFFECTS: Omit<PaletteEffects, "moveThread"> = {
+  addToVault: () => openVaultAdd(openedFrom),
   setTheme: (t) => {
     setTheme(t);
     toast(`${t === "dark" ? "Dark" : t === "light" ? "Light" : "System"} theme`);
@@ -703,6 +715,7 @@ export function Search(): JSX.Element {
   const m = useModel();
   /** The member signed in: Recent is theirs alone on a device shared or paired again. */
   const member = () => status()?.member ?? null;
+  const vaultOwner = useVaultOwner();
   /** A sub-mode of the palette: "Move thread to…" lists the places in the field's stead. */
   const [sub, setSub] = createSignal<"move" | null>(null, { ownedWrite: true });
   // Recent and the registry are read anew as either changes.
@@ -783,6 +796,7 @@ export function Search(): JSX.Element {
       idle: open() && safetyReady() && hits.roles() && status()?.caughtUp ? idleThreads(picks.keys, picks.picked, { project: p.project, current: tid, roles: hits.roles(), claimed: hits.claimedThreads(), asked: askedThreads(), jobThreads: jobThreads(), wakeThreads: wakeThreads(), drafted: hasDraft, at: now() }) : [],
       apple,
       newShortcutWorks,
+      vaultAdd: hasFeature("composer_superpowers") && vaultOwner(),
     };
   });
   const commands = createMemo<PaletteCommand[]>(() => (registry(), open() ? paletteCommands(ctx(), BUILT_IN) : []));
@@ -792,7 +806,8 @@ export function Search(): JSX.Element {
     const q = query().trim();
     if (q) return matchCommands(commands(), q);
     visits();
-    return emptyActions(commands(), ctx(), commandScores(frecencyEntries({ member: member() }), Date.now()));
+    // One more where Add item to vault is offered, so it takes the place of none that was listed.
+    return emptyActions(commands(), ctx(), commandScores(frecencyEntries({ member: member() }), Date.now()), ctx().vaultAdd ? 8 : 7);
   });
   /** Recent, on an empty open: up to five places by frecency, never the one shown now. */
   const recent = createMemo<Hit[]>(() => {

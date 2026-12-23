@@ -77,7 +77,11 @@ import { filesOf } from "../attach/pastedFiles";
 import { takeStrayPastes, usedLast } from "./strayPaste";
 import type { PasteTaker } from "./strayPaste";
 import type { EditorApi } from "./RichEditor";
-import { carried as carriedBy, refChip } from "./composerModel";
+import { carried as carriedBy, refChip, vaultChip, vaultsAsLinks, withoutVaultChips } from "./composerModel";
+import { holdComposer, registerComposer } from "./composerHold";
+import type { HeldComposer } from "./composerHold";
+import { VaultPicker } from "./slash/VaultPicker";
+import { openVaultAdd } from "../settings/VaultAdd";
 import { hubUpdating } from "../shell/Updating";
 import { MODIFIERS, focusGivenBack, watchKeysTaken } from "./keysTaken";
 import { MODAL } from "../shell/WhatsNew";
@@ -1376,7 +1380,7 @@ export function Composer(props: {
   /** While a secret ask is open here, words that look like a secret are never kept as a draft (`drafts.ts` writes to
    *  the device at once): the composer is that ask's answer in words, and a value pasted here is never put on disk.
    *  Read with each long paste's words in place of its chip, so one inside a paste counts too. */
-  const secretLooking = (words: string) => !!props.thread && !!openSecretAsk() && looksSecret(wordsExpanded(words, shownKey));
+  const secretLooking = (words: string) => !!props.thread && !!openSecretAsk() && looksSecret(withoutVaultChips(wordsExpanded(words, shownKey)));
   /** Words with each long paste's in place of its chip, as they would go (a snippet saved from them, a command's draft). */
   const wordsExpanded = (words: string, key = draftKey()) => (words.includes("[[pill:paste:") ? expandInlinePastes(words, pastesIn(key, words)).text : words);
   const keepTyped = (words: string) => {
@@ -1411,6 +1415,7 @@ export function Composer(props: {
     pinned: props.row?.pinned === true,
     settled: str(props.row?.state) === "archived",
     draft,
+    chips: !editing(),
   });
   const slashList = createMemo((): SlashCommand[] => (slashTick(), slashCommands(slashContext(""))));
   // Whether the list open is the `/` one (its name follows it).
@@ -1461,6 +1466,19 @@ export function Composer(props: {
   };
   // The snippets' modal: shut, or open on the list or on the draft saved as a new one.
   const [snippetsOpen, setSnippetsOpen] = createSignal<SnippetStart | null>(null, { ownedWrite: true });
+  // The vault's picker (`/vault`), over the composer.
+  const [vaultOpen, setVaultOpen] = createSignal(false, { ownedWrite: true });
+  // This composer, for what is opened over it and puts a chip back (`composerHold.ts`).
+  const held: HeldComposer = {
+    field: () => field?.element(),
+    draft: () => untrack(draftKey),
+    takesChips: () => !!field && !untrack(editing),
+    insert: (chip) => field?.insertChip(chip),
+    focus: () => field?.focus(true),
+  };
+  onCleanup(registerComposer(held));
+  // Another draft shown under it (a new thread's place switched): the picker was the last one's.
+  createEffect(draftKey, () => void setVaultOpen(false));
   // The model picker's own open (`Picker` `opener`), and whether `/model` opened it: its close gives the words the focus.
   let openPicker: (() => boolean) | null = null;
   let pickerBySlash = false;
@@ -1489,6 +1507,7 @@ export function Composer(props: {
     // Never the thread shown, nor one with a draft waiting (as Search's Settle idle threads).
     settleIdle: (project) => void import("../shell/settle").then((s) => s.settleIdleSaid(project, [...(props.thread ? [props.thread] : []), ...draftedThreads()])),
     openSnippets: (o) => setSnippetsOpen(o?.saveDraft ? "save-draft" : "list"),
+    openVaultPicker: () => void (!editing() && setVaultOpen(true)),
     toast: (words) => void toast(words),
     focus: () => field?.focus(true),
   };
@@ -1518,6 +1537,7 @@ export function Composer(props: {
     if (on) return;
     if (menu.getMatch()?.trigger === "/") menu.close();
     if (untrack(snippetsOpen)) setSnippetsOpen(null);
+    setVaultOpen(false);
   });
   /** A snippet put in from its modal: at the caret, the modal shut. */
   const insertSnippet = (sn: Snippet) => {
@@ -1942,7 +1962,8 @@ export function Composer(props: {
     const picks = tagPicks();
     // The words as they go once the files are kept: signed if spoken, the citations above them, as Send writes them.
     // Each long paste's words in place of its chip, from the pastes as they were at Send.
-    const compose = (text: string) => withCitations(citedNow, signedIf(expandInlinePastes(text.trim(), pasted).text, spoken));
+    // Each vault chip as the link a message carries, before the pastes: a token in a pasted text is that text's own.
+    const compose = (text: string) => withCitations(citedNow, signedIf(expandInlinePastes(vaultsAsLinks(text.trim()), pasted).text, spoken));
     let dispatch: (text: string, inline: InlineCarried) => Promise<string | null>;
     let placement: "bubble" | "strip";
     // A new discussion's: the thread its first waiting message makes (`leadFor`), else one of its own.
@@ -1960,7 +1981,7 @@ export function Composer(props: {
         // A secret asked for in this thread since Send (its words were still being written down then): words that look
         // like one are held, never sent as a message; the bubble offers Edit, so they can go where the secret is asked.
         // Read with each long paste's words in place of its chip, as they would go.
-        if (dictation && looksSecret(expandInlinePastes(text, pasted).text) && untrack(m.asks).some((a) => str(a.thread) === thread && hasOpenSecret(a))) return Promise.resolve(HELD_AS_SECRET);
+        if (dictation && looksSecret(withoutVaultChips(expandInlinePastes(text, pasted).text)) && untrack(m.asks).some((a) => str(a.thread) === thread && hasOpenSecret(a))) return Promise.resolve(HELD_AS_SECRET);
         const words = withKeptTail(thread, compose(text));
         const attached = (steer: boolean) => {
           const args = sendArgs(thread, words, x.notes, x.refs, steer, tagged, inline);
@@ -2174,8 +2195,8 @@ export function Composer(props: {
     const typed = (field?.value ?? text()).trim();
     // The field's own words (`typed`), each long paste's chip among them (`[[pill:paste:<id>]]`), and the words the
     // message goes with (`going`): each paste's in place of its chip (`expandInlinePastes`). A queued message's edit
-    // carries its words alone.
-    const expanded = editing() ? { text: typed, used: [] as SmartPaste[] } : expandInlinePastes(typed, pastesIn(draftKey(), typed));
+    // carries its words alone. Each vault chip goes as a link (`vaultsAsLinks`); a token in a pasted text is that text's own.
+    const expanded = editing() ? { text: typed, used: [] as SmartPaste[] } : expandInlinePastes(vaultsAsLinks(typed), pastesIn(draftKey(), typed));
     const pasted = expanded.used;
     const going = expanded.text;
     const sure = pastGuard;
@@ -3375,6 +3396,24 @@ export function Composer(props: {
         onExpand={pasteActions.expand}
         onRemove={pasteActions.remove}
         onClose={dismissPaste}
+      />
+      <VaultPicker
+        open={vaultOpen()}
+        anchor={() => box}
+        onPick={(e) => {
+          setVaultOpen(false);
+          field?.insertChip(vaultChip(e.name, e.label, e.kind));
+          requestAnimationFrame(() => field?.focus(true));
+        }}
+        onAdd={() => {
+          const hold = holdComposer(held);
+          setVaultOpen(false);
+          openVaultAdd(hold);
+        }}
+        onClose={(back) => {
+          setVaultOpen(false);
+          if (back) requestAnimationFrame(() => field?.focus(true));
+        }}
       />
       <SnippetModal
         open={snippetsOpen() !== null}

@@ -26,6 +26,8 @@ import type { PasteKind } from "./smartPaste";
 import type { PendingRef } from "../attach/format";
 import { carriesOurs, carriesRef, clearOwnDrag, readRef } from "../attach/drag";
 import { codeSpans, kindOfId } from "../attach/entityIds";
+import { KIND_ICON, useVaultKind } from "../settings/vaultParts";
+import type { SecretKind } from "@pill/sync";
 import { entityIcon, entityOf, openEntity, rememberTitle, resolveIds, titleNow } from "../attach/entities";
 import { CHIP_CHAR, KIND_WORDS, afterComposing, attChip, quoteChip, quoteOffset, shortQuote, refChip, changedSpan, flat, inOpenFence, isChip, makeCodec, pastedIds, pasteReplacement, serialize, spacedAt } from "./composerModel";
 import type { Chip, ComposingEditor, Serialized, Value } from "./composerModel";
@@ -43,7 +45,7 @@ import { chipOpenKeys, goneOpenKeys } from "./chipOpens";
 import { carriedFiles } from "./turnInput";
 import type { CarriedFile } from "./turnInput";
 import { holdReload } from "../shell/unsaved";
-import { place } from "../route";
+import { asJump, go, place, settingsAt } from "../route";
 import { appendedWords, consumeSharedFiles, onShareHandoff, takeSharedWordsHere } from "../platform/shareHandoff";
 import type { HandoffPlace } from "../platform/shareHandoff";
 import "../design/inline-composer.css";
@@ -341,10 +343,15 @@ function ChipView(props: { token: Token; /** How the file goes, where that is kn
     const at = label.indexOf(" · ");
     return { label, kind: label.slice(0, at), count: label.slice(at), icon: PASTE_ICON[detectPasteKind(p.text)], title: `${pasteMetrics(p.text)} · ${pastePreview(p.text, 80)}` };
   });
+  // A vault entry's chip: its kind's mark, from the chip as it was put in, else (a draft given back) from the vault.
+  const vaultKind = useVaultKind(() => (t().type === "vault" ? t().value : null));
+  const vaultIcon = () => KIND_ICON[(t().data?.kind as SecretKind | undefined) ?? vaultKind() ?? "generic"] ?? "i-lock";
   const name = () => paste()?.label ?? t().label;
-  const icon = () => (t().type === "paste" ? (paste()?.icon ?? PASTE_ICON.Text) : t().type === "ref" ? entityIcon(kind()) : image() ? "i-image" : t().type === "att" ? fileIcon(t().label, mime()) : fileIcon(String(t().data?.path ?? t().label)));
+  const icon = () => (t().type === "vault" ? vaultIcon() : t().type === "paste" ? (paste()?.icon ?? PASTE_ICON.Text) : t().type === "ref" ? entityIcon(kind()) : image() ? "i-image" : t().type === "att" ? fileIcon(t().label, mime()) : fileIcon(String(t().data?.path ?? t().label)));
   const title = () => {
     if (t().type === "paste") return paste()?.title;
+    // The name an agent asks for it by, where it is called something else.
+    if (t().type === "vault") return t().value === t().label ? undefined : t().value;
     if (t().type === "file") return String(t().data?.path ?? t().label);
     if (t().type !== "att") return undefined;
     const size = t().data?.size;
@@ -357,7 +364,7 @@ function ChipView(props: { token: Token; /** How the file goes, where that is kn
       class="ich"
       data-type={t().type}
       data-kind={t().type === "ref" ? kind() : undefined}
-      data-file={t().type === "ref" || t().type === "paste" ? undefined : what()}
+      data-file={t().type === "ref" || t().type === "paste" || t().type === "vault" ? undefined : what()}
       data-opens=""
       data-pasted={t().data?.pasted ? "" : undefined}
       data-goes={props.goes ? "path" : undefined}
@@ -734,6 +741,8 @@ export function RichEditor(props: {
    */
   const openChip = (chip: Chip, host?: HTMLElement) => {
     if (chip.type === "paste") return void props.onOpenPaste?.(chip.value, chip.id);
+    // Its page in the vault, a jump as a reference's is: the draft stays as it was.
+    if (chip.type === "vault") return void asJump(() => go(settingsAt("vault", chip.value)));
     if (chip.type === "quote") {
       const at = host ?? (chip.id ? el?.querySelector<HTMLElement>(`[data-token-id="${CSS.escape(chip.id)}"]`) : null);
       // One open already (another quote's, a file's note): what it holds is kept first; never from under a recording.
@@ -1413,7 +1422,7 @@ export function RichEditor(props: {
         copy="label"
         submitShortcut={props.touchOnly ? "mod+enter" : "enter"}
         // A chip still uploading says so in its description (its spinner and its percent are drawn only, not read).
-        getTokenDescription={(t: Token) => (t.type === "quote" ? "quote" : t.type === "paste" ? "pasted text" : t.type === "ref" ? (KIND_WORDS[String(t.data?.kind ?? kindOfId(t.value) ?? "")] ?? "reference").toLowerCase() : t.type === "att" ? (t.status === "pending" ? "attachment, uploading" : "attachment") : "file")}
+        getTokenDescription={(t: Token) => (t.type === "quote" ? "quote" : t.type === "paste" ? "pasted text" : t.type === "vault" ? "vault item" : t.type === "ref" ? (KIND_WORDS[String(t.data?.kind ?? kindOfId(t.value) ?? "")] ?? "reference").toLowerCase() : t.type === "att" ? (t.status === "pending" ? "attachment, uploading" : "attachment") : "file")}
         renderToken={(t: Token) => <ChipView token={t} goes={props.byPath?.get(t.value)} onOpen={openChip} />}
         onSubmit={() => {
           // Inside a fenced block still open, Enter is a line of it.

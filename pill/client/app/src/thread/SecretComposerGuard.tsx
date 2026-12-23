@@ -9,6 +9,7 @@ import type { JSX } from "@solidjs/web";
 import { looksSecret } from "../asks/secretGuard";
 import { LOOKS_IN_THREAD, SAY } from "../asks/secretWords";
 import { announce } from "../shell/Announcer";
+import { withoutVaultChips } from "./composerModel";
 
 /** The words held, and in which thread's composer. In memory only: never a draft, never on the device. */
 const [held, setHeld] = createSignal<{ thread: string; text: string } | null>(null, { ownedWrite: true });
@@ -18,10 +19,10 @@ const focusMove = (thread: string) =>
 
 /**
  * Whether a send from `thread`'s composer is held for the guard: a secret ask is open there (`open`) and the words look
- * like a secret. Held, the guard shows (again) and takes the focus.
+ * like a secret. Held, the guard shows (again) and takes the focus. A vault chip among them is a name, never a secret.
  */
 export function guardSecretWords(thread: string | null, text: string, open: boolean): boolean {
-  if (!thread || !open || !looksSecret(text)) return false;
+  if (!thread || !open || !looksSecret(withoutVaultChips(text))) return false;
   setHeld({ thread, text });
   // Said at once by the app's announcer, every time a send is held: the guard holds two buttons, and a control in a live
   // region is never made inert behind a modal (nor the composer and pane that hold it).

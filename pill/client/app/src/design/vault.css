@@ -1389,6 +1389,22 @@ html[data-u-at="phone"] .vt-tf-in {
   font: var(--u-t-code);
   font-size: 12px;
 }
+/* Opened from anywhere: what is saved goes into the composer it was opened from, said beside the title. */
+.vt-add-h {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  min-width: 0;
+}
+/* The kind picked in the sheet: four choices as wide as their words, the track the form's own width. */
+.vt-kinds.u-seg {
+  width: 100%;
+}
+.vt-kinds.u-seg > button {
+  flex: 1 1 auto;
+  padding: 0 6px;
+}
 .vt-docs.u-btn {
   text-decoration: none;
 }

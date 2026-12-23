@@ -2,11 +2,12 @@
 // break, indent and list kept, fenced code as code, inline code as code, and
 // what the message points at in place: entities (`pill-ref://`, the composer's
 // own `[[pill:ref:…]]` before the hub's copy comes, a bare or backticked id),
-// attachments (`pill-att://`) and files on a node (`pill-file://`). Pure.
+// attachments (`pill-att://`), files on a node (`pill-file://`) and entries of the
+// vault, by name alone (`pill-vault://`). Pure.
 
 import { codeSpans, idPattern, isEntityId, kindOfId } from "./entityIds";
 import type { EntityKind } from "./entityIds";
-import { KIND_WORDS, baseName, readToken, tokensIn } from "../thread/composerModel";
+import { KIND_WORDS, baseName, readToken, tokensIn, vaultNameOf } from "../thread/composerModel";
 
 export type Block = { t: "text"; s: string } | { t: "code"; lang: string; s: string };
 
@@ -17,7 +18,9 @@ export type Piece =
   /** A bare or backticked id: a chip only once it resolves, else its words (`code`: it was backticked). */
   | { t: "id"; kind: EntityKind; id: string; code: boolean }
   | { t: "att"; id: string; name: string; image: boolean }
-  | { t: "file"; node: string; path: string; name: string };
+  | { t: "file"; node: string; path: string; name: string }
+  /** An entry of the vault: the name it is asked for by, and what it is called. Never what it holds. */
+  | { t: "vault"; name: string; label: string };
 
 const FENCE_OPEN = /^\s{0,3}([`~]{3,})\s*([^\s`]*)[^\n]*$/;
 
@@ -53,7 +56,7 @@ export function looksLikeImage(name: string): boolean {
   return IMAGE_NAME.test(name);
 }
 
-/** A link the hub wrote into the message, read: `pill-ref://kind/id`, `pill-att://id`, `pill-file://node/path`. */
+/** A link the hub wrote into the message, read: `pill-ref://kind/id`, `pill-att://id`, `pill-file://node/path`; or the composer (`vaultLink`): `pill-vault://name`. */
 function readLink(label: string, href: string, image: boolean): Piece | null {
   const ref = /^pill-ref:\/\/([a-z_]+)\/([a-z]+_[0-7][0-9A-HJKMNP-TV-Z]{25})\/?$/.exec(href);
   if (ref) {
@@ -73,16 +76,21 @@ function readLink(label: string, href: string, image: boolean): Piece | null {
     const name = label || path.split(/[\\/]/).filter(Boolean).pop() || path;
     return { t: "file", node: file[1]!, path, name };
   }
+  const vault = /^pill-vault:\/\/(.+)$/.exec(href);
+  if (vault) {
+    const name = vaultNameOf(vault[1]!);
+    return name ? { t: "vault", name, label: label.trim() || name } : null;
+  }
   return null;
 }
 
 /** Links, the composer's tokens and bare ids, in one pass over words that hold no code. */
 const POINTERS = new RegExp(
   [
-    // ![alt](pill-att://…) / [label](pill-ref|att|file://…): the label may hold escaped brackets.
-    String.raw`(!?)\[((?:\\.|[^\]\\\n])*)\]\((pill-(?:ref|att|file):\/\/[^)\s]+)\)`,
+    // ![alt](pill-att://…) / [label](pill-ref|att|file|vault://…): the label may hold escaped brackets.
+    String.raw`(!?)\[((?:\\.|[^\]\\\n])*)\]\((pill-(?:ref|att|file|vault):\/\/[^)\s]+)\)`,
     // The composer's own token, to its first `]]` (a single `]` is part of a name or a path).
-    String.raw`\[\[pill:(ref|att|file):([^\n]*?)\]\]`,
+    String.raw`\[\[pill:(ref|att|file|vault):([^\n]*?)\]\]`,
     idPattern().source,
   ].join("|"),
   "g",
@@ -94,9 +102,9 @@ const unescape = (s: string) => s.replace(/\\(.)/g, "$1");
 /**
  * What a chip shown as a link reads as, from the label the hub wrote (`chip_plain` in the hub's `attach.rs`): its words
  * up to the last ` (` (the id or the path it names), escapes taken back; an entity's title after `kind: `, its quotes
- * off; a file's name after `file: `. A label written plainly (`[Payments](pill-ref://…)`) reads as it is.
+ * off; a file's name after `file: `, a vault entry's after `vault: `. A label written plainly (`[Payments](pill-ref://…)`) reads as it is.
  */
-export function chipLabel(raw: string, scheme: "ref" | "att" | "file"): string {
+export function chipLabel(raw: string, scheme: "ref" | "att" | "file" | "vault"): string {
   const cut = raw.lastIndexOf(" (");
   const head = unescape(cut >= 0 && raw.endsWith(")") ? raw.slice(0, cut) : raw);
   if (scheme === "ref") {
@@ -104,6 +112,7 @@ export function chipLabel(raw: string, scheme: "ref" | "att" | "file"): string {
     const title = at >= 0 && /^[a-z_]+$/.test(head.slice(0, at)) ? head.slice(at + 2) : head;
     return title.replace(/^"(.*)"$/s, "$1");
   }
+  if (scheme === "vault") return head.startsWith("vault: ") ? head.slice(7) : head;
   return head.startsWith("file: ") ? head.slice(6) : head;
 }
 
@@ -116,20 +125,22 @@ function pointers(s: string, out: Piece[]): void {
   for (let m = re.exec(s); m; m = re.exec(s)) {
     let piece: Piece | null = null;
     if (m[3]) {
-      const scheme = /^pill-(ref|att|file):/.exec(m[3])![1] as "ref" | "att" | "file";
+      const scheme = /^pill-(ref|att|file|vault):/.exec(m[3])![1] as "ref" | "att" | "file" | "vault";
       piece = readLink(chipLabel(m[2] ?? "", scheme), m[3], m[1] === "!");
     }
     else if (m[4]) {
       const tok = readToken(m[4], m[5] ?? "");
       if (tok?.t === "ref") piece = { t: "ref", kind: tok.kind, id: tok.id, label: "" };
       else if (tok?.t === "att") piece = { t: "att", id: tok.id, name: tok.name, image: looksLikeImage(tok.name) };
+      else if (tok?.t === "vault") piece = { t: "vault", name: tok.name, label: tok.label };
       else if (tok?.t === "file") piece = { t: "file", node: tok.node, path: tok.path, name: tok.path.split(/[\\/]/).filter(Boolean).pop() || tok.path };
     } else {
       const kind = kindOfId(m[0]);
       if (kind) piece = { t: "id", kind, id: m[0], code: false };
     }
     if (!piece) continue;
-    words(m.index);
+    // A `!` typed right before a vault chip is the sentence's own: only a picture's link takes it.
+    words(piece.t === "vault" && m[1] ? m.index + 1 : m.index);
     out.push(piece);
     at = m.index + m[0].length;
   }
@@ -139,7 +150,7 @@ function pointers(s: string, out: Piece[]): void {
 /**
  * One block of words as pieces: inline code as code (a lone id in backticks as an id), the rest read for pointers.
  * `allowTokens: false` (`mayCarryInline`: a message a channel brought in, a contact's) reads no pointer at all: no
- * composer token, no `pill-(ref|att|file)://` link, no bare or backticked id; only inline code as code and the rest as
+ * composer token, no `pill-(ref|att|file|vault)://` link, no bare or backticked id; only inline code as code and the rest as
  * its sender's words, so nothing in it is drawn as a chip that opens what it names.
  */
 export function piecesOf(s: string, opts?: { allowTokens?: boolean }): Piece[] {
@@ -185,6 +196,7 @@ export function readPieces(pieces: readonly Piece[], title: (id: string) => stri
     if (p.t === "text" || p.t === "code") out += p.s;
     else if (p.t === "ref") out += title(p.id) || p.label || p.id;
     else if (p.t === "id") out += title(p.id) || p.id;
+    else if (p.t === "vault") out += p.label;
     else out += p.name;
   }
   return out;
@@ -207,7 +219,7 @@ export function idsToResolve(text: string): string[] {
  */
 export function plainOf(text: string): string {
   const { marked, restore } = markTokens(text, (tok) =>
-    tok.t === "att" ? fileName(tok.name, looksLikeImage(tok.name)) : tok.t === "ref" ? titleOf(tok.id) || KIND_WORDS[tok.kind] || "Reference" : tok.t === "paste" ? pasteName(tok.id) : baseName(tok.path),
+    tok.t === "att" ? fileName(tok.name, looksLikeImage(tok.name)) : tok.t === "ref" ? titleOf(tok.id) || KIND_WORDS[tok.kind] || "Reference" : tok.t === "paste" ? pasteName(tok.id) : tok.t === "vault" ? tok.label : baseName(tok.path),
   );
   let out = "";
   for (const b of blocksOf(marked)) {
@@ -223,6 +235,7 @@ export function plainOf(text: string): string {
       else if (p.t === "ref") out += (p.label ? restore(p.label) : "") || titleOf(p.id) || KIND_WORDS[p.kind] || "Reference";
       else if (p.t === "id") out += titleOf(p.id) || p.id;
       else if (p.t === "file") out += (p.name ? restore(p.name) : "") || baseName(p.path);
+      else if (p.t === "vault") out += restore(p.label);
       else out += fileName(restore(p.name), p.image);
     }
     out += " ";
@@ -287,6 +300,7 @@ export function gistOf(text: string, title: (id: string) => string = (id) => tit
     if (tok.t === "att") return (carry(tok.start, tok.id, tok.name, looksLikeImage(tok.name)), GONE);
     if (tok.t === "ref") return title(tok.id) || KIND_WORDS[tok.kind] || "Reference";
     if (tok.t === "paste") return pasteName(tok.id);
+    if (tok.t === "vault") return tok.label;
     return baseName(tok.path);
   });
   // A link's own words, any token in them read where it stands; none when nothing is left to read.
@@ -306,6 +320,7 @@ export function gistOf(text: string, title: (id: string) => string = (id) => tit
       else if (p.t === "ref") out += said(p.label) || title(p.id) || KIND_WORDS[p.kind] || "Reference";
       else if (p.t === "id") out += title(p.id) || p.id;
       else if (p.t === "file") out += said(p.name) || baseName(p.path);
+      else if (p.t === "vault") out += said(p.label) || p.name;
       else {
         const stands = text.indexOf(p.id, linkAt);
         if (stands >= 0) linkAt = stands + p.id.length;

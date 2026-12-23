@@ -12,6 +12,7 @@ import { HiveReviewModal } from "./wiki/HiveReviewModal";
 import { WikiMoveDialog } from "./wiki/WikiMove";
 import { DismissHost } from "./asks/DismissAsk";
 import { SettingsHost, SettingsPlace } from "./settings/Settings";
+import { VaultAddHost } from "./settings/VaultAdd";
 import { Roles } from "./roles/Roles";
 import { Project } from "./project/Project";
 import { Search, searching } from "./search/Search";
@@ -830,6 +831,7 @@ export function App(props: { mode: "ink" | "paper" }): JSX.Element {
           <EntityHoverHost />
           <ContextMenuHost />
           <SettingsHost />
+          <VaultAddHost />
           <NewProjectHost />
           <PriorityDialog />
           <Show when={!pop}>

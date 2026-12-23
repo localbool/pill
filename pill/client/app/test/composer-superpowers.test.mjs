@@ -42,6 +42,7 @@ function effects() {
     restore: (t) => calls.push(["restore", t]),
     settleIdle: (p) => calls.push(["settleIdle", p]),
     openSnippets: (o) => calls.push(["snippets", o ?? null]),
+    openVaultPicker: () => calls.push(["vault"]),
     toast: (t) => calls.push(["toast", t]),
     focus: () => calls.push(["focus"]),
     pickerOpens: true,
@@ -53,7 +54,7 @@ const byId = (list, id) => list.find((c) => c.id === id);
 test("registry: the built-in commands follow the context, and each does its one thing", () => {
   R.resetSlashRegistry();
   const inThread = R.slashCommands(ctx());
-  assert.deepEqual(inThread.map((c) => c.slug), ["model", "handoff", "brief", "pin", "settle"]);
+  assert.deepEqual(inThread.map((c) => c.slug), ["model", "handoff", "brief", "vault", "pin", "settle"]);
   assert.equal(byId(inThread, "model").title, "Where it runs", "a project's composer names no model");
   assert.equal(byId(inThread, "pin").title, "Pin thread");
   assert.equal(byId(R.slashCommands(ctx({ pinned: true })), "pin").title, "Unpin thread");
@@ -77,6 +78,8 @@ test("registry: the built-in commands follow the context, and each does its one 
   assert.deepEqual(run("handoff", ctx()).calls, [["insert", R.HANDOFF_SCAFFOLD]]);
   assert.deepEqual(run("brief", ctx()).calls, [["insert", R.BRIEF_SCAFFOLD]]);
   assert.deepEqual(run("model", ctx({ inProject: false })).calls, [["model"]]);
+  assert.deepEqual(run("vault", ctx()).calls, [["vault"]]);
+  assert.ok(!byId(R.slashCommands(ctx({ chips: false })), "vault"), "no vault item where the words take no chips");
   // Nothing to open: said as a token, never a dead end.
   {
     const { fx, calls } = effects();
@@ -91,7 +94,7 @@ test("registry: features add commands and providers, told of each change, and th
   R.resetSlashRegistry();
   let told = 0;
   const stop = R.onSlashRegistryChange(() => told++);
-  const off = R.registerSlashCommand({ id: "vault", slug: "vault", title: "Insert vault item", keywords: ["secret"], run: () => {} });
+  const off = R.registerSlashCommand({ id: "poll", slug: "poll", title: "Insert poll", keywords: ["vote"], run: () => {} });
   const offP = R.registerSlashCommandProvider("ext", (c) => [
     { id: "ext.a", slug: "deploy", title: "Deploy preview", run: () => {} },
     { id: "ext.bad", slug: "Not A Slug", title: "Never offered", run: () => {} },
@@ -100,7 +103,7 @@ test("registry: features add commands and providers, told of each change, and th
   ]);
   assert.equal(told, 2);
   const list = R.slashCommands(ctx());
-  assert.ok(byId(list, "vault") && byId(list, "ext.a"));
+  assert.ok(byId(list, "poll") && byId(list, "ext.a"));
   assert.ok(!byId(list, "ext.bad"), "a command with no slug of its own is never offered");
   assert.ok(!byId(list, "ext.when"));
   assert.ok(byId(R.slashCommands(ctx({ inProject: false })), "ext.when"));
@@ -114,7 +117,7 @@ test("registry: features add commands and providers, told of each change, and th
   off();
   offP();
   assert.equal(told, 6);
-  assert.ok(!byId(R.slashCommands(ctx()), "vault"));
+  assert.ok(!byId(R.slashCommands(ctx()), "poll"));
   stop();
   R.registerSlashCommand({ id: "x", slug: "x", title: "X", run: () => {} });
   assert.equal(told, 6, "a listener stopped hears nothing more");
@@ -128,10 +131,10 @@ test("registry: features add commands and providers, told of each change, and th
   assert.deepEqual(R.matchSlashCommands("zzz", cmds), []);
   assert.deepEqual(R.placeCursor("Goal: {{cursor}}\nDone: "), { text: "Goal: \nDone: ", cursor: 6 });
   assert.deepEqual(R.placeCursor("no marker"), { text: "no marker", cursor: null });
-  assert.deepEqual([...R.RESERVED_SLUGS].sort(), ["brief", "handoff", "model", "pin", "settle", "snippet"]);
+  assert.deepEqual([...R.RESERVED_SLUGS].sort(), ["brief", "handoff", "model", "pin", "settle", "snippet", "vault"]);
 });
 
-test("registry: a provider's command puts chips in at the caret (the /vault picker's seam)", () => {
+test("registry: a provider's command puts chips in at the caret (a feature's own picker)", () => {
   R.resetSlashRegistry();
   const chip = { type: "ref", value: "sec_1", label: "Deploy key" };
   const off = R.registerSlashCommandProvider("vault", () => [
@@ -346,7 +349,7 @@ test("smart paste: more than 40 lines, its kind and facts, kept with the draft a
 
 test("composer wiring: the secret guard reads each paste in place, a paste open holds the send, pastes go with every send", () => {
   const src = readFileSync(resolve(here, "../src/thread/Composer.tsx"), "utf8");
-  const expanded = src.indexOf("expandInlinePastes(typed, pastesIn(draftKey(), typed))");
+  const expanded = src.indexOf("expandInlinePastes(vaultsAsLinks(typed), pastesIn(draftKey(), typed))");
   const typedAt = src.indexOf("const going = expanded.text;");
   const guarded = src.indexOf("guardSecretWords(props.thread, going, !!openSecretAsk())");
   assert.ok(expanded > 0 && typedAt > expanded && guarded > typedAt, "the guard reads the words with each paste in place");
@@ -356,8 +359,8 @@ test("composer wiring: the secret guard reads each paste in place, a paste open 
   assert.match(src, /secretLooking\(words\)\) return false;/, "a secret-looking paste is never kept on the device while a secret ask is open");
   assert.match(src, /sendLater\(how, \{ spoken, citedNow, x, b, about, pasted \}\)/, "a send waiting on its files carries the pastes");
   assert.match(src, /sendLater\(how, \{ spoken, citedNow, x, b, about, pasted, dictation \}\)/, "and so does one waiting on its dictation");
-  assert.match(src, /if \(dictation && looksSecret\(expandInlinePastes\(text, pasted\)\.text\)/, "whose late secret check reads each paste's words, never its token");
-  assert.match(src, /signedIf\(expandInlinePastes\(text\.trim\(\), pasted\)\.text, spoken\)/, "and puts each in place as it goes");
+  assert.match(src, /if \(dictation && looksSecret\(withoutVaultChips\(expandInlinePastes\(text, pasted\)\.text\)\)/, "whose late secret check reads each paste's words, never its token");
+  assert.match(src, /signedIf\(expandInlinePastes\(vaultsAsLinks\(text\.trim\(\)\), pasted\)\.text, spoken\)/, "and puts each in place as it goes");
   assert.match(src, /clearPastes\(draftKey\(\), \{ forget: !keepPasteCopies \}\);/, "a send clears them with the draft, and this page's copy unless an Edit back may come");
   assert.match(src, /draft=\{wordsExpanded\(text\(\)\)\}/, "Save draft as snippet takes each paste's words, never its token");
   assert.match(src, /const draft = wordsExpanded\(/, "and so does a command's draft");
@@ -378,7 +381,7 @@ test("composer wiring: the hub's word gates the two ways in alone, never a chip 
   assert.equal((src.match(/(?<!-)\bsuperpowers\b/g) ?? []).length, 4, "its own line and three readers");
   assert.match(src, /const takePaste = \(words: string\): boolean => \{\s*(?:\/\/[^\n]*\n\s*)*if \(!superpowers\(\)\) return false;/, "a long paste is words before anything of it is kept");
   assert.match(src, /\.\.\.\(superpowers\(\) \? \[\{ char: "\/",/, "no `/` trigger at all, the @ one first so its place never moves");
-  assert.match(src, /createEffect\(superpowers, \(on\) => \{\s*if \(on\) return;\s*if \(menu\.getMatch\(\)\?\.trigger === "\/"\) menu\.close\(\);\s*if \(untrack\(snippetsOpen\)\) setSnippetsOpen\(null\);\s*\}\);/);
+  assert.match(src, /createEffect\(superpowers, \(on\) => \{\s*if \(on\) return;\s*if \(menu\.getMatch\(\)\?\.trigger === "\/"\) menu\.close\(\);\s*if \(untrack\(snippetsOpen\)\) setSnippetsOpen\(null\);\s*setVaultOpen\(false\);\s*\}\);/);
   // Reading, drawing, opening, checking and expanding a chip ask nothing of the hub.
   for (const file of ["thread/smartPaste.ts", "thread/PasteModal.tsx", "thread/RichEditor.tsx", "thread/composerModel.ts", "thread/UploadSend.tsx", "attach/userText.ts", "drafts.ts"]) {
     assert.doesNotMatch(readFileSync(resolve(here, "../src", file), "utf8"), /hasFeature|composer_superpowers/, file);

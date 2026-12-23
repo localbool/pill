@@ -60,6 +60,7 @@ function fakeFx() {
       settleIdle: rec("settleIdle"),
       newDiscussion: rec("newDiscussion"),
       openSettings: rec("openSettings"),
+      addToVault: rec("addToVault"),
       toast: rec("toast"),
     },
   };
@@ -304,10 +305,10 @@ test("frecency: two tabs never write over each other; another tab's change is re
 
 // ---- commands ----------------------------------------------------------------------------------------------------
 
-test("the built-in commands: the eight of the spec, theme as three plus the empty open's one toggle", () => {
+test("the built-in commands: the eight of the spec and Add item to vault, theme as three plus the empty open's one toggle", () => {
   assert.deepEqual(
     C.BUILT_IN.map((c) => c.id),
-    ["thread.pin", "thread.move", "deliverable.panel", "asks.next", "new", "threads.settle-idle", "theme.toggle", "theme.dark", "theme.light", "theme.system", "settings"],
+    ["thread.pin", "thread.move", "deliverable.panel", "asks.next", "new", "vault.add", "threads.settle-idle", "theme.toggle", "theme.dark", "theme.light", "theme.system", "settings"],
   );
   const b = byId(C.BUILT_IN);
   assert.equal(b.get("theme.toggle").offer, "empty");
