@@ -3494,3 +3494,170 @@ async fn a_release_is_never_a_notification_in_the_app() {
     let off = MemberNotificationPrefs { push: Some(ChannelNotificationPrefs { enabled: Some(false), ..Default::default() }), ..shared };
     assert_eq!(evaluate_notification(&off, &c, Some(&dev()), false), Err(Suppressed::ChannelOff));
 }
+
+impl World {
+    /// The assistant's `words` sent and gone out on the chat, a second
+    /// after the last, as ones it may edit or take back: their ids.
+    async fn assistant_sends(&self, assistant: &ThreadId, words: &[&str]) -> Vec<String> {
+        self.clock.advance(1_000);
+        let previews: Vec<String> = words.iter().map(|w| (*w).to_owned()).collect();
+        let send = format!("test-{}", self.n.fetch_add(1, Ordering::SeqCst));
+        let command = pill_proto::command::ChannelSend { channel: Some(crate::in_app::NAME.into()), to: Some("member".into()), messages: previews.clone(), attachments: Vec::new(), reply_to: None, choices: Vec::new() };
+        let sent = self.record.apply(Envelope::new(send.clone(), pill_proto::Actor::Thread { thread: assistant.clone() }, Command::ChannelSend(command))).await.unwrap();
+        let pill_proto::Output::ChannelSent { to, .. } = sent.output else { panic!("{:?}", sent.output) };
+        let ids = crate::in_app::sent_ids(&send, words.len(), &[]);
+        let delivered = pill_proto::command::ChannelDelivered { channel: crate::in_app::NAME.into(), thread: Some(assistant.clone()), send: send.clone(), sent: words.len() as u32, to: Some(to), ids: ids.clone(), previews };
+        self.record.hub(format!("delivered-{send}"), Command::HubChannelDelivered(delivered)).await.unwrap();
+        ids
+    }
+
+    async fn edits(&self, assistant: &ThreadId, id: &str, text: &str) {
+        self.as_thread(assistant, "channel.edit", json!({ "message_id": id, "text": text })).await;
+    }
+
+    async fn unsends(&self, assistant: &ThreadId, id: &str) {
+        self.as_thread(assistant, "channel.unsend", json!({ "message_id": id })).await;
+    }
+
+    /// The relay's posts once nothing more can be on its way, a badge set
+    /// alone among them: it has no collapse id, so [`World::settled`] does
+    /// not wait for it.
+    async fn posts_after_a_while(&self) -> Vec<(String, Value)> {
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        self.relay.posts()
+    }
+}
+
+/// M1: an edit or an unsend that moves the unread count sets the pushed
+/// device's badge again, silently and alone (the chat's notification
+/// stays while one is unread); one that does not move it pushes nothing;
+/// and the one that leaves none unread takes the notification off.
+#[tokio::test]
+async fn an_edit_or_an_unsend_that_moves_the_unread_count_sets_the_badge_again() {
+    let w = World::new("in-app-edit-badge").await;
+    w.register().await;
+    let assistant = w.in_app().await;
+    let _watching = w.notifications.start();
+    let ids = w.assistant_sends(&assistant, &["One", "Two", "Three"]).await;
+    assert_eq!(opened(&w.posts(1).await[0].1, &w.hub_id()).badge, Some(3));
+
+    // Words to other words: counted before and after.
+    w.edits(&assistant, &ids[0], "One, again").await;
+    assert_eq!(w.posts_after_a_while().await.len(), 1, "the count never moved");
+
+    let badge_alone = |post: &Value, badge: u32| {
+        assert_eq!(post["priority"], "silent");
+        assert!(post.get("collapse_id").is_none(), "{post}");
+        let set = opened(post, &w.hub_id());
+        assert_eq!((set.kind.as_str(), set.collapse_id.as_deref(), set.badge), (DISMISS_KIND, None, Some(badge)), "the badge, and nothing taken off");
+    };
+    // Words to nothing, and back.
+    w.edits(&assistant, &ids[0], "\u{feff}").await;
+    badge_alone(&w.posts(2).await[1].1, 2);
+    w.edits(&assistant, &ids[0], "Words after all").await;
+    badge_alone(&w.posts(3).await[2].1, 3);
+    // Taken back.
+    w.unsends(&assistant, &ids[0]).await;
+    badge_alone(&w.posts(4).await[3].1, 2);
+    w.unsends(&assistant, &ids[1]).await;
+    badge_alone(&w.posts(5).await[4].1, 1);
+    // The last one: as when the chat is read.
+    w.unsends(&assistant, &ids[2]).await;
+    let posts = w.posts(6).await;
+    assert_eq!(posts.len(), 6);
+    let gone = opened(&posts[5].1, &w.hub_id());
+    let collapse = crate::in_app::notification_collapse_id(&assistant);
+    assert_eq!((gone.kind.as_str(), gone.collapse_id.as_deref(), gone.badge), (DISMISS_KIND, Some(collapse.as_str()), Some(0)));
+    assert_eq!(w.chat().await["unread_count"], 0);
+    assert_eq!(w.posts_after_a_while().await.len(), 6);
+}
+
+/// M1: a badge set again leaves the chat's push remembered: reading the
+/// chat still takes its notification off.
+#[tokio::test]
+async fn reading_the_chat_after_an_unsend_still_takes_the_notification_away() {
+    let w = World::new("in-app-unsend-read").await;
+    w.register().await;
+    let assistant = w.in_app().await;
+    let _watching = w.notifications.start();
+    let ids = w.assistant_sends(&assistant, &["One", "Two"]).await;
+    w.posts(1).await;
+    w.unsends(&assistant, &ids[0]).await;
+    assert_eq!(opened(&w.posts(2).await[1].1, &w.hub_id()).badge, Some(1));
+    let newest = w.chat().await["newest_in_at"].as_i64().unwrap();
+    w.member("member.mark_in_app_read", json!({ "read_at": newest })).await;
+    let posts = w.posts(3).await;
+    assert_eq!(posts.len(), 3);
+    let gone = opened(&posts[2].1, &w.hub_id());
+    assert_eq!((gone.collapse_id, gone.badge), (Some(crate::in_app::notification_collapse_id(&assistant)), Some(0)));
+    // One already read, taken back: nothing was unread of it.
+    w.unsends(&assistant, &ids[1]).await;
+    assert_eq!(w.posts_after_a_while().await.len(), 3);
+}
+
+/// M1: nothing is pushed where no badge counts the chat, nor for a count
+/// that fell where no push ever counted it.
+#[tokio::test]
+async fn an_unsend_pushes_nothing_where_no_badge_counted_it() {
+    let w = World::new("in-app-unsend-no-badge").await;
+    w.register().await;
+    let assistant = w.in_app().await;
+    let _watching = w.notifications.start();
+    w.member("member.set_notification_prefs", json!({ "device_overrides": { DEV: { "badge_source": "inbox_only" } } })).await;
+    let ids = w.assistant_sends(&assistant, &["One", "Two"]).await;
+    assert_eq!(opened(&w.posts(1).await[0].1, &w.hub_id()).badge, Some(0), "asks alone");
+    w.unsends(&assistant, &ids[0]).await;
+    assert_eq!(w.posts_after_a_while().await.len(), 1, "its badge counts no message");
+
+    let w = World::new("in-app-unsend-held").await;
+    w.register().await;
+    let assistant = w.in_app().await;
+    let _watching = w.notifications.start();
+    w.member("member.set_notification_prefs", json!({ "categories": { "in_app_assistant": false } })).await;
+    let ids = w.assistant_sends(&assistant, &["One", "Two"]).await;
+    w.unsends(&assistant, &ids[0]).await;
+    assert!(w.posts_after_a_while().await.is_empty(), "never pushed: no badge to set again");
+}
+
+/// M1: live, the badge alone, each line's as its own device counts it.
+#[tokio::test]
+async fn a_live_unsend_sets_each_devices_own_badge_and_takes_nothing_off() {
+    let w = World::new("in-app-live-unsend").await;
+    let assistant = w.in_app().await;
+    let phone = w.notifications.lines.stand_in(&w.owner, Some(DEV));
+    let desk = w.notifications.lines.stand_in(&w.owner, Some(OTHER_DEV));
+    let _watching = w.notifications.start();
+    w.member("member.set_notification_prefs", json!({ "device_overrides": { DEV: { "badge_source": "inbox_only" } } })).await;
+    let ids = w.assistant_sends(&assistant, &["One", "Two"]).await;
+    w.unsends(&assistant, &ids[0]).await;
+    let got = |frames: &[pill_proto::client::FeedFrame]| dismissed(frames).into_iter().map(|d| (d.collapse_id, d.badge)).collect::<Vec<_>>();
+    assert_eq!(got(&w.frames(desk, 2).await), vec![(String::new(), 1)]);
+    assert_eq!(got(&w.frames(phone, 2).await), vec![(String::new(), 0)]);
+}
+
+/// M2: a delivery the chat draws nothing for is pushed nowhere, live or
+/// not; given words since, it is counted, so the badge says so.
+#[tokio::test]
+async fn a_blank_delivery_is_told_of_nowhere() {
+    let w = World::new("in-app-blank").await;
+    w.register().await;
+    let assistant = w.in_app().await;
+    let desk = w.notifications.lines.stand_in(&w.owner, Some(OTHER_DEV));
+    let _watching = w.notifications.start();
+    let ids = w.assistant_sends(&assistant, &["\u{feff}"]).await;
+    assert!(w.posts_after_a_while().await.is_empty(), "{:?}", w.relay.posts());
+    assert!(w.notifications.lines.stand_in_frames(desk).is_empty());
+    assert_eq!(w.chat().await["unread_count"], 0);
+
+    w.edits(&assistant, &ids[0], "Now words").await;
+    let posts = w.posts(1).await;
+    assert_eq!(posts.len(), 1);
+    assert_eq!(posts[0].1["priority"], "silent", "an edit alerts nobody");
+    let set = opened(&posts[0].1, &w.hub_id());
+    assert_eq!((set.kind.as_str(), set.collapse_id, set.badge), (DISMISS_KIND, None, Some(1)));
+    // Beside words, the words alone are said.
+    w.assistant_sends(&assistant, &["\u{feff}", "Your table is booked"]).await;
+    let posts = w.posts(2).await;
+    let shown = opened(&posts[1].1, &w.hub_id());
+    assert_eq!((shown.body.as_str(), shown.badge), ("Your table is booked", Some(2)));
+}

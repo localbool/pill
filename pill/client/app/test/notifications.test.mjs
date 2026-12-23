@@ -297,6 +297,10 @@ test("notify: shown by the desktop only while it is not in front, never twice wh
   s.fire.dismiss({ collapse_id: "ask:ask_1", badge: 0 });
   assert.deepEqual(s.said.dismissed, ["ask:ask_1"]);
   assert.equal(s.said.badges.at(-1), 0);
+  // One that names nothing sets the badge alone.
+  s.fire.dismiss({ collapse_id: "", badge: 4 });
+  assert.deepEqual(s.said.dismissed, ["ask:ask_1"]);
+  assert.equal(s.said.badges.at(-1), 4);
 });
 
 test("notify: a phone shows none of the line's (its pushes are the OS's), however it stands", async () => {
