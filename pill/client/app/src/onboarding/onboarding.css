@@ -432,3 +432,68 @@
 .onb .onb-adv{margin-top:4px}
 .onb .onb-adv .onb-lk{max-width:100%}
 .onb .onb-adv .onb-tag{margin-inline-start:4px}
+
+/* ---------- Windows' High Contrast (forced colors) ----------
+   Every tone is painted one colour there, so a choice made, the step shown, a switch that is on and the edge of a button
+   or a field were lost. Each control (never what holds others: the setting is inherited) opts out and takes the
+   system's own colours, as the kit's do (unified.css), mostly through the tokens its rules above already read, so a
+   hover's or a heavier rule's colour follows too. An edge is an inset hairline, never an outline (no-focus-outline.css
+   takes those off whatever has the focus) nor a border that would move what is inside. */
+@media (forced-colors: active) {
+  /* buttons, icon buttons and chips, and the app's own buttons in the sign-in and pairing panels */
+  .onb :is(.onb-btn,.onb-ib,.onb-chip),.onb :is(.onb-hx,.onb-pairw) .btn,.onb .onb-hx .pks .chip{--onb-step:ButtonFace;--step:ButtonFace;--ctl:ButtonFace;--control:ButtonFace;--u-step:ButtonFace;--text:ButtonText;--text-2:ButtonText;--u-text:ButtonText;--u-text-2:ButtonText;--button:Highlight;--on-button:HighlightText;forced-color-adjust:none;box-shadow:inset 0 0 0 1px ButtonBorder}
+  /* `.scr button` has them inherit their ink, over the board's own `.btn` and `.chip` */
+  .onb :is(.onb-hx,.onb-pairw) .btn:not(.pri),.onb .onb-hx .pks .chip:not([aria-pressed="true"]){color:var(--text)}
+  .onb :is(.onb-btn,.onb-chip,button.onb-chip):hover,.onb :is(.onb-hx,.onb-pairw) .btn:hover,.onb .onb-hx .pks .chip:hover{opacity:1}
+  .onb :is(.onb-btn.pri,.onb-chip[aria-pressed="true"]),.onb :is(.onb-hx,.onb-pairw) .btn.pri,.onb .onb-hx .pks .chip[aria-pressed="true"]{box-shadow:none}
+  .onb :is(.onb-btn,.onb-ib,.onb-chip):is(:disabled,[aria-disabled="true"]),.onb :is(.onb-hx,.onb-pairw) .btn.btn:is(:disabled,[aria-disabled="true"]),.onb .onb-hx .pks .chip:is(:disabled,[aria-disabled="true"]){--text:GrayText;--text-2:GrayText;--u-text:GrayText;--u-text-2:GrayText;--button:ButtonFace;--on-button:GrayText;opacity:1;box-shadow:inset 0 0 0 1px GrayText}
+  /* the quiet ones: no fill and no edge until pointed at */
+  .onb .onb-btn.q,.onb :is(.onb-menu-b,.onb-sbh .onb-ib,.onb-cpr .onb-ib){box-shadow:none}
+  @media (hover: hover) {
+    .onb .onb-btn.q:hover:not(:disabled,[aria-disabled="true"]){box-shadow:inset 0 0 0 1px ButtonBorder}
+  }
+  .onb .onb-cpr .onb-snd:is(:disabled,[aria-disabled="true"]){box-shadow:inset 0 0 0 1px GrayText}
+  .onb .onb-chip:is(:disabled,[aria-disabled="true"]){background:none;box-shadow:none}
+
+  /* a choice among a few: the track has an edge, the choice made is the system's selection */
+  .onb .onb-seg{--onb-step:Canvas;forced-color-adjust:none;box-shadow:inset 0 0 0 1px ButtonBorder}
+  .onb :is(.onb-seg,.onb-opts)>[data-slot="segmented-control-item"]{--text:ButtonText;--text-2:ButtonText;forced-color-adjust:none}
+  .onb :is(.onb-seg,.onb-opts)>[data-slot="segmented-control-item"][aria-checked="true"]{--onb-step:Highlight;--onb-surf:Highlight;--text:HighlightText;--text-2:HighlightText}
+  .onb :is(.onb-seg,.onb-opts)>[data-slot="segmented-control-item"]:is(:disabled,[aria-disabled="true"],[data-disabled]){--text:GrayText;--text-2:GrayText}
+  .onb :is(.onb-seg,.onb-opts)>[data-slot="segmented-control-item"][aria-checked="true"]:is(:disabled,[aria-disabled="true"],[data-disabled]){--onb-step:GrayText;--onb-surf:GrayText;--text:Canvas;--text-2:Canvas}
+
+  /* the step shown, and how far along the guide is: hollow to come, filled done, the selection's colour now */
+  .onb .onb-st{--text:ButtonText;--text-2:ButtonText;forced-color-adjust:none}
+  .onb .onb-st[aria-current="step"]{--onb-step:Highlight;--text:HighlightText}
+  .onb :is(.onb-lanes,.onb-who .trk) i{forced-color-adjust:none;background:none;box-shadow:inset 0 0 0 1px CanvasText}
+  .onb :is(.onb-lanes i.d,.onb-who .trk i.k){background:CanvasText}
+  .onb .onb-lanes i.c{background:Highlight;box-shadow:none}
+
+  /* on is filled, off is hollow */
+  .onb .onb-sw{--sw-off:ButtonFace;--sw-on:Highlight;forced-color-adjust:none;box-shadow:inset 0 0 0 1px ButtonBorder}
+  .onb .onb-sw::after{background:ButtonText;box-shadow:none}
+  .onb .onb-sw[aria-checked="true"]{box-shadow:none}
+  .onb .onb-sw[aria-checked="true"]::after{background:HighlightText}
+  .onb .onb-sw:is(:disabled,[aria-disabled="true"]){--sw-on:GrayText;opacity:1;box-shadow:inset 0 0 0 1px GrayText}
+  .onb .onb-sw:is(:disabled,[aria-disabled="true"])::after{background:GrayText}
+  .onb .onb-sw[aria-checked="true"]:is(:disabled,[aria-disabled="true"]){box-shadow:none}
+  .onb .onb-sw[aria-checked="true"]:is(:disabled,[aria-disabled="true"])::after{background:Canvas}
+
+  /* the guide's fields, and the app's select in a provider's form (its other fields, `.fld`, are the app's to edge) */
+  .onb .onb-in,.onb .onb-hx .sel>select{--onb-step:Field;--step:Field;--ctl:Field;--control:Field;--text:FieldText;--text-2:GrayText;--u-text:FieldText;--u-text-2:GrayText;forced-color-adjust:none;box-shadow:inset 0 0 0 1px ButtonBorder}
+  .onb .onb-hx .stf .sel>select:hover{opacity:1}
+  .onb .onb-in:is(:disabled,[aria-disabled="true"]),.onb .onb-hx .stf .sel>select:is(:disabled,[aria-disabled="true"]){--text:GrayText;--u-text:GrayText;opacity:1;box-shadow:inset 0 0 0 1px GrayText}
+
+  /* where you are in the miniature */
+  .onb .onb-mini :is(.onb-mr[aria-current="page"],.onb-rl[aria-current="true"],.onb-dock [aria-current="true"]){--text:HighlightText;--text-2:HighlightText;forced-color-adjust:none;background:Highlight;color:HighlightText}
+  .onb .onb-dock [aria-current="true"]{border-radius:8px}
+
+  /* What holds others keeps the browser's colours and takes a frame, its 1px out of its own padding so nothing moves. The
+     miniature has no padding to give: its frame is drawn over it. */
+  .onb .onb-sheet-in{border-top:1px solid CanvasText;padding-top:11px}
+  .onb .onb-hr.open,.onb .onb-pairw,.onb .onb-ck .sub.onb-hx{border:1px solid CanvasText;padding:11px}
+  .onb .onb-relay{border:1px solid CanvasText;padding:5px 11px}
+  .onb .onb-prompt{border:1px solid CanvasText;padding:13px 15px}
+  .onb .onb-wrap>.onb-mini{position:relative}
+  .onb .onb-wrap>.onb-mini::after{content:"";position:absolute;inset:0;border:1px solid CanvasText;border-radius:inherit;pointer-events:none}
+}
