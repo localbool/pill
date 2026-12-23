@@ -1,5 +1,5 @@
-//! A worker waiting out a usage limit or a passing overload keeps its live
-//! item claims: the hub renews each one as its lease nears its end, through
+//! A worker waiting out a usage limit, a passing overload or a job whose end
+//! wakes it keeps its live item claims: the hub renews each one as its lease nears its end, through
 //! the hub's own wiring, for the default lease, on the same claim (epoch
 //! kept), never as activity on it (its idle marks stay).
 //!
@@ -15,6 +15,9 @@
 //!   changes (`Runner::wake_gated`), has its live claim topped up to the
 //!   default lease, as a limit watch's wake or resume does.
 //! - A turn held again keeps alive the claims it took as it ran again.
+//! - A thread at rest waiting on a job queued or running whose end wakes it
+//!   (`notify_on_end`): renewed by the sweep's keepalive until the job ends;
+//!   never for a job whose end wakes nobody, nor for an archived thread.
 //!
 //! Run with `cargo test -p pill-hub --test limit_claim_keepalive`.
 
@@ -23,8 +26,8 @@ mod common;
 use std::time::Duration;
 
 use common::*;
-use pill_proto::wire::{HubFrame, NodeFrame, StartTurn, TurnEnd, TurnMark, TurnOutcome};
-use pill_proto::ThreadId;
+use pill_proto::wire::{HubFrame, JobOut, JobOutKind, NodeFrame, StartTurn, TurnEnd, TurnMark, TurnOutcome};
+use pill_proto::{JobId, ThreadId};
 use serde_json::{json, Value};
 
 const QUICK: Duration = Duration::from_secs(20);
@@ -427,5 +430,187 @@ async fn a_claim_taken_as_a_held_turn_ran_again_is_kept_alive_when_it_is_held_ag
     let parked = claim_of(&mut client, &item);
     renewed(&mut client, &item, &first, &parked, asked, "the keepalive of a turn held again");
     client.done("thread.interrupt", json!({ "thread": worker }));
+    node.close().await;
+}
+
+/// The hub's environment where a thread at rest waits on a job: the sweep a
+/// second and a half apart, the limit watch's looks far off, and a job's end
+/// gathering past the test, so no turn it wakes runs meanwhile.
+const ON_JOBS: [(&str, &str); 3] = [("PILL_HUB_LIMIT_WATCH_MS", "600000"), ("PILL_ORPHAN_CLAIM_SWEEP_MS", "1500"), ("PILL_HUB_GATHER_MS", "600000")];
+
+/// A hub for the tests of a wait on a job, with its laptop connected.
+async fn on_jobs(name: &str) -> (Scratch, HubProcess, Client, StandIn) {
+    let scratch = Scratch::new(name);
+    let hub = HubProcess::start(&scratch.dir, &ON_JOBS);
+    let mut client = hub.client();
+    client.harness("a-harness");
+    let (node_id, key) = hub.pair("the laptop");
+    let (node, _) = StandIn::welcomed(&hub.address(), &node_id, &key).await;
+    (scratch, hub, client, node)
+}
+
+/// A thread that ran one turn to its end on the stand-in, at rest there.
+async fn rested(client: &mut Client, node: &mut StandIn, title: &str) -> String {
+    let thread = client.created("thread.create", json!({ "title": title, "harness": "a-harness" }));
+    let tid = thread_id(&thread);
+    client.done("thread.send", json!({ "thread": thread, "text": "Build it" }));
+    let turn = turn_of(node, &tid).await;
+    run(node, &tid, &turn, 1, ended(TurnOutcome::Completed)).await;
+    wait("its turn ended", QUICK, || (client.thread(&thread).0["state"] != "running").then_some(()));
+    thread
+}
+
+fn job_state(client: &mut Client, job: &str) -> String {
+    let rows = client.get("rows", json!({ "kind": "job" }));
+    let state = rows.as_array().and_then(|rows| rows.iter().find(|row| row["row"]["id"] == job)).map(|row| row["row"]["state"].clone());
+    state.as_ref().and_then(Value::as_str).unwrap_or_else(|| panic!("no job {job}: {rows}")).to_owned()
+}
+
+/// What the node says of `job`, and the state the record has it in then.
+async fn job_says(client: &mut Client, node: &mut StandIn, job: &str, out: JobOutKind, state: &str) {
+    node.send(&NodeFrame::JobOut(JobOut { job: JobId::parse(job).unwrap(), out })).await;
+    wait(&format!("the job {state}"), QUICK, || (job_state(client, job) == state).then_some(()));
+}
+
+/// A job of `thread` sent to the node, queued still; its end wakes the
+/// thread or not (`wakes`).
+async fn job_queued(client: &mut Client, node: &mut StandIn, thread: &str, wakes: bool) -> String {
+    let job = client.created("job.start", json!({ "thread": thread, "command": "cargo test", "notify_on_end": wakes }));
+    let id = JobId::parse(&job).unwrap();
+    tokio::time::timeout(QUICK, node.until("the job, sent", |frame| matches!(frame, HubFrame::RunJob(run) if run.job == id).then_some(()))).await.expect("the job sent in time");
+    assert_eq!(job_state(client, &job), "queued", "the premise: sent, not started");
+    job
+}
+
+async fn job_running(client: &mut Client, node: &mut StandIn, thread: &str, wakes: bool) -> String {
+    let job = job_queued(client, node, thread, wakes).await;
+    job_says(client, node, &job, JobOutKind::Started, "running").await;
+    job
+}
+
+/// Waits for `item`'s claim, made no sooner than `asked`, to hold the
+/// default lease.
+fn kept_alive(client: &mut Client, item: &str, asked: i64) -> Value {
+    wait("the claim renewed by the sweep", QUICK, || {
+        let claim = claim_of(client, item);
+        (claim["lease_until"].as_i64().unwrap_or_default() >= asked + DEFAULT_LEASE - 1_000).then_some(claim)
+    })
+}
+
+/// The sweep renews the claim of a thread that waits on a running job
+/// (`control`), made last, so due no sooner than any other here; and two
+/// more sweeps pass. A claim due and not renewed by then never is.
+async fn swept(client: &mut Client, control: &str, lease: i64) {
+    let asked = now_ms();
+    let item = claimed_by(client, control, "The control", lease);
+    kept_alive(client, &item, asked);
+    tokio::time::sleep(Duration::from_millis(3_500)).await;
+}
+
+/// (h) A thread at rest waiting on a job whose end wakes it, queued or
+/// running, keeps its claim, the same one, its idle marks untouched, past
+/// the end of the lease it was made with.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_claim_is_kept_alive_while_its_thread_waits_on_a_job_that_wakes_it() {
+    const OUTLIVED: i64 = 10_000;
+    let (_scratch, _hub, mut client, mut node) = on_jobs("keepalive-job").await;
+    for state in ["queued", "running"] {
+        let worker = rested(&mut client, &mut node, state).await;
+        let job = match state {
+            "queued" => job_queued(&mut client, &mut node, &worker, true).await,
+            _ => job_running(&mut client, &mut node, &worker, true).await,
+        };
+        let asked = now_ms();
+        let item = claimed_by(&mut client, &worker, "Count the files", DUE_SOON_LEASE);
+        let first = claim_of(&mut client, &item);
+        // A lease that would lapse within the test.
+        let brief = claimed_by(&mut client, &worker, "Count the folders", OUTLIVED);
+        let brief_epoch = claim_of(&mut client, &brief)["epoch"].clone();
+        renewed(&mut client, &item, &first, &first, asked, &format!("the sweep, its job {state}"));
+        kept_alive(&mut client, &brief, asked);
+        // Past the lease it was made with, and a few of the hub's ticks.
+        tokio::time::sleep(Duration::from_millis((asked + OUTLIVED + 3_000 - now_ms()).max(0) as u64)).await;
+        let claim = claim_of(&mut client, &brief);
+        assert_eq!((&claim["thread"], &claim["epoch"]), (&json!(worker), &brief_epoch), "{state}: the same claim still: {claim}");
+        let events = client.events();
+        for item in [&item, &brief] {
+            assert!(events_of(&events, "item.lease_lapsed", item).is_empty(), "{state}: its lease never lapsed");
+        }
+        assert_eq!(job_state(&mut client, &job), state, "the premise: its job {state} throughout");
+        assert_ne!(client.thread(&worker).0["state"], "running", "the premise: at rest throughout");
+    }
+    node.close().await;
+}
+
+/// (i) A job whose end wakes nobody (`notify_on_end: false`) keeps no claim
+/// of its thread alive.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_claim_is_not_kept_alive_by_a_job_that_wakes_nobody() {
+    let (_scratch, _hub, mut client, mut node) = on_jobs("keepalive-job-quiet").await;
+    let control = rested(&mut client, &mut node, "Control").await;
+    job_running(&mut client, &mut node, &control, true).await;
+    let worker = rested(&mut client, &mut node, "Worker").await;
+    let job = job_running(&mut client, &mut node, &worker, false).await;
+    let item = claimed_by(&mut client, &worker, "Count the files", SHORT_LEASE);
+    let first = claim_of(&mut client, &item);
+    swept(&mut client, &control, SHORT_LEASE).await;
+    assert_eq!(job_state(&mut client, &job), "running", "the premise: its job runs still");
+    assert_eq!(claim_of(&mut client, &item), first, "its end wakes nobody: never renewed");
+    node.close().await;
+}
+
+/// (j) Once the job ends (done, failed or stopped), its thread's claims are
+/// renewed for it no more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_claim_is_kept_alive_by_a_job_no_longer_once_it_ends() {
+    let (_scratch, _hub, mut client, mut node) = on_jobs("keepalive-job-ended").await;
+    let control = rested(&mut client, &mut node, "Control").await;
+    job_running(&mut client, &mut node, &control, true).await;
+    let mut after = Vec::new();
+    for (state, exit_code, stopped) in [("done", Some(0), false), ("failed", Some(1), false), ("stopped", None, true)] {
+        let worker = rested(&mut client, &mut node, state).await;
+        let job = job_running(&mut client, &mut node, &worker, true).await;
+        let asked = now_ms();
+        let during = claimed_by(&mut client, &worker, "Count the files", SHORT_LEASE);
+        kept_alive(&mut client, &during, asked);
+        job_says(&mut client, &mut node, &job, JobOutKind::Ended { exit_code, stopped }, state).await;
+        let item = claimed_by(&mut client, &worker, "Count the folders", SHORT_LEASE);
+        let first = claim_of(&mut client, &item);
+        after.push((state, worker, item, first));
+    }
+    swept(&mut client, &control, SHORT_LEASE).await;
+    for (state, worker, item, first) in after {
+        assert_ne!(client.thread(&worker).0["state"], "running", "the premise: {state}: at rest still");
+        assert_eq!(claim_of(&mut client, &item), first, "its job {state}: never renewed");
+    }
+    node.close().await;
+}
+
+/// Marks a thread archived in the record behind the hub's back, its claims
+/// left on it: archiving it by the command lets go of them.
+fn archived_with_its_claims(hub: &HubProcess, thread: &str) {
+    let db = rusqlite::Connection::open(hub.data.join("record.db")).unwrap();
+    db.busy_timeout(Duration::from_secs(10)).unwrap();
+    let changed = db.execute("UPDATE r_thread SET state = 'archived', body = json_set(body, '$.state', 'archived') WHERE id = ?1", [thread]).unwrap();
+    assert_eq!(changed, 1, "{thread}");
+}
+
+/// (k) An archived thread, which no job's end wakes, has no claim kept
+/// alive, whatever job names it still.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_archived_threads_claim_is_not_kept_alive_by_its_job() {
+    let (_scratch, hub, mut client, mut node) = on_jobs("keepalive-job-archived").await;
+    let control = rested(&mut client, &mut node, "Control").await;
+    job_running(&mut client, &mut node, &control, true).await;
+    let worker = rested(&mut client, &mut node, "Worker").await;
+    let job = job_running(&mut client, &mut node, &worker, true).await;
+    // Not due before it is archived.
+    let item = claimed_by(&mut client, &worker, "Count the files", DUE_SOON_LEASE);
+    let first = claim_of(&mut client, &item);
+    archived_with_its_claims(&hub, &worker);
+    swept(&mut client, &control, DUE_SOON_LEASE).await;
+    assert_eq!(client.thread(&worker).0["state"], "archived", "the premise: archived still");
+    assert_eq!(job_state(&mut client, &job), "running", "the premise: its job runs still");
+    assert_eq!(claim_of(&mut client, &item), first, "archived: never renewed");
     node.close().await;
 }

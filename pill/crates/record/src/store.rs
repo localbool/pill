@@ -679,6 +679,17 @@ pub(crate) fn local_active_jobs_sql() -> String {
     )
 }
 
+/// The thread woken by the end of each job queued or running now whose end
+/// wakes one, read through the job index on [`schema::JOB_ACTIVE`] among
+/// the live jobs alone ([`SqliteStore::threads_with_active_notify_jobs`]).
+pub(crate) fn active_notify_jobs_sql() -> String {
+    format!(
+        "SELECT json_extract(body, '$.notify_thread') FROM {} WHERE ({}) = 1 AND json_extract(body, '$.notify_on_end') = 1 AND json_extract(body, '$.notify_thread') IS NOT NULL",
+        schema::table(RowKind::Job),
+        schema::JOB_ACTIVE
+    )
+}
+
 /// What the record names of a set of kept files
 /// ([`SqliteStore::attachments_named`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -2549,6 +2560,23 @@ impl SqliteStore {
         let mut jobs = ctx::list::<Job>(&self.conn, crate::reduce::run::OPEN_JOBS_OF_A_THREAD, &[Sql::Text(thread.to_string())])?;
         jobs.sort_by(|a, b| a.id.cmp(&b.id));
         Ok(jobs)
+    }
+
+    /// The threads waiting on a job's end: each one the end of a job queued
+    /// or running now wakes (`notify_on_end`, its `notify_thread`, which may
+    /// not be the job's own thread). Read from the live jobs alone, through
+    /// the job index on [`schema::JOB_ACTIVE`] ([`active_notify_jobs_sql`]),
+    /// never the jobs that ended.
+    pub fn threads_with_active_notify_jobs(&self) -> Result<std::collections::HashSet<ThreadId>, StoreError> {
+        let mut stmt = self.conn.prepare_cached(&active_notify_jobs_sql())?;
+        let mut rows = stmt.query([])?;
+        let mut threads = std::collections::HashSet::new();
+        while let Some(row) = rows.next()? {
+            if let Ok(thread) = ThreadId::parse(&row.get::<_, String>(0)?) {
+                threads.insert(thread);
+            }
+        }
+        Ok(threads)
     }
 
     /// Each job's thread.
@@ -8263,6 +8291,50 @@ mod active_job_tests {
         assert!(!store.has_active_local_job_for(&[thread(50)]).unwrap(), "a remote command");
         assert!(!store.has_active_local_job_for(&[thread(100)]).unwrap(), "in a sandbox");
         assert!(!store.has_active_local_job_for(&[thread(3)]).unwrap(), "ended");
+    }
+
+    /// The threads a live job's end wakes: of a job queued or running with
+    /// `notify_on_end`, wherever it runs, its `notify_thread` alone (not the
+    /// job's own thread where another asked for it), once; never of a job
+    /// whose end wakes nobody, that ended, or that is gone.
+    #[test]
+    fn the_threads_waiting_on_a_job_are_those_a_live_jobs_end_wakes() {
+        let store = SqliteStore::in_memory().unwrap();
+        assert!(store.threads_with_active_notify_jobs().unwrap().is_empty(), "no job");
+        let put = |n: u32, of: u32, wakes: Option<bool>, notify: Option<u32>, state: &str, gone: bool| {
+            let mut body = serde_json::json!({ "thread": thread(of).as_str(), "state": state, "at": n });
+            if let Some(wakes) = wakes {
+                body["notify_on_end"] = wakes.into();
+            }
+            if let Some(notify) = notify {
+                body["notify_thread"] = thread(notify).as_str().into();
+            }
+            if n.is_multiple_of(2) {
+                body["sandbox"] = serde_json::json!({ "upload": false });
+            }
+            store
+                .conn
+                .execute("INSERT INTO r_job (id, rev, created_rev, gone, body) VALUES (?1, ?2, ?2, ?3, ?4)", rusqlite::params![format!("job_{n:05}"), i64::from(n), i64::from(gone), body.to_string()])
+                .unwrap();
+        };
+        put(1, 1, Some(true), Some(1), "queued", false);
+        put(2, 2, Some(true), Some(2), "running", false);
+        // Another job of the same thread: named once.
+        put(3, 2, Some(true), Some(2), "queued", false);
+        // Asked for by another thread: that one waits, not the job's own.
+        put(4, 3, Some(true), Some(4), "running", false);
+        // Its end wakes nobody: as the record writes it, and said outright.
+        put(5, 5, None, None, "running", false);
+        put(6, 6, Some(false), Some(6), "queued", false);
+        put(7, 7, Some(true), None, "running", false);
+        // Ended.
+        put(8, 8, Some(true), Some(8), "done", false);
+        put(9, 9, Some(true), Some(9), "failed", false);
+        put(10, 10, Some(true), Some(10), "stopped", false);
+        // Gone.
+        put(11, 11, Some(true), Some(11), "running", true);
+        put(12, 12, Some(true), Some(12), "queued", true);
+        assert_eq!(store.threads_with_active_notify_jobs().unwrap(), [thread(1), thread(2), thread(4)].into_iter().collect());
     }
 }
 

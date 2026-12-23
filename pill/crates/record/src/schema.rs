@@ -3015,6 +3015,9 @@ mod tests {
             (crate::reduce::auto_settle::open_items_held_sql(), format!("SEARCH {item} USING INDEX {item}_j2 (<expr>=?)")),
             // And the jobs still queued or running.
             (crate::reduce::auto_settle::active_jobs_held_sql(), format!("SEARCH {job} USING INDEX {job}_j2 (<expr>=?)")),
+            // `threads_with_active_notify_jobs`, the claim keepalive's: the
+            // same live jobs, those whose end wakes a thread.
+            (crate::store::active_notify_jobs_sql(), format!("SEARCH {job} USING INDEX {job}_j2 (<expr>=?)")),
             // `hub::resume_due_outcomes` and `open_outcomes_of`.
             (list(outcome, "state = 'later'"), format!("SEARCH {outcome} USING INDEX {outcome}_i2 (state=?)")),
             (list(outcome, "project = ? AND state = 'open'"), format!("SEARCH {outcome} USING INDEX {outcome}_i2 (state=? AND project=?)")),

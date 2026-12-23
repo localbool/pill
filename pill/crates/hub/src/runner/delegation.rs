@@ -1954,7 +1954,7 @@ impl Runner {
                 return;
             }
         };
-        self.keep_held_claims_alive(&claimed, now, &knobs);
+        self.keep_held_claims_alive(&claimed, now, &knobs).await;
         for item in claimed.into_iter().filter(|item| item.open_waits().next().is_none()) {
             let Some(holder) = item.claim.as_ref().map(|claim| claim.thread.clone()) else { continue };
             let Some(thread) = self.thread(&holder).await else { continue };
@@ -1984,16 +1984,24 @@ impl Runner {
         }
     }
 
-    /// The keepalive of claims held by threads whose turn waits to run
-    /// again, by the sweep's own read of the claimed items (`claimed`, no
-    /// read more): a turn held after a passing overload (529, 503, other
-    /// 5xx: in `retrying`, held, its claims as they were) or waiting on a
-    /// lease or a sign-in, that its usage-limit watch does not hold (that
-    /// watch's periodic look keeps those). Each live claim whose lease ends
-    /// within the margin (at least twice the sweep's period) is renewed by
-    /// the hub ([`Runner::queue_parked_claim_renewals`]) for
+    /// The keepalive of claims held by threads the hub will run again, by
+    /// the sweep's own read of the claimed items (`claimed`):
+    ///
+    /// - A thread whose turn waits to run again: a turn held after a passing
+    ///   overload (529, 503, other 5xx: in `retrying`, held, its claims as
+    ///   they were) or waiting on a lease or a sign-in, that its usage-limit
+    ///   watch does not hold (that watch's periodic look keeps those).
+    /// - A thread waiting on a job queued or running now whose end wakes it
+    ///   (`notify_on_end`), until the job ends. The live jobs are read only
+    ///   where a claim of a thread not named above is due: a sweep with none
+    ///   due reads nothing more. An archived thread, which no job's end
+    ///   wakes, is left be.
+    ///
+    /// Each live claim whose lease ends within the margin (at least twice
+    /// the sweep's period) is renewed by the hub
+    /// ([`Runner::queue_parked_claim_renewals`]) for
     /// [`super::limits::parked_renewal_lease`].
-    fn keep_held_claims_alive(&self, claimed: &[Item], now: Millis, knobs: &Knobs) {
+    async fn keep_held_claims_alive(&self, claimed: &[Item], now: Millis, knobs: &Knobs) {
         let sweep_every_ms = Millis::try_from(knobs.sweep_every.as_millis()).unwrap_or(super::limits::LIMIT_LEASE_RENEW_MARGIN_MS);
         let margin = super::limits::LIMIT_LEASE_RENEW_MARGIN_MS.max(sweep_every_ms.saturating_mul(2));
         let lease = super::limits::parked_renewal_lease(margin, sweep_every_ms);
@@ -2003,9 +2011,33 @@ impl Runner {
                 self.queue_parked_claim_renewals(claimed, thread, Some(held.claims.as_slice()), now, margin, lease);
             }
         }
+        let retried = |thread: &ThreadId| self.retrying.get(thread).is_some_and(|held| held.held);
         let waiting: HashSet<&ThreadId> = self.lease_held.keys().chain(self.signin_held.keys()).collect();
-        for thread in waiting {
-            if !self.retrying.get(thread).is_some_and(|held| held.held) && !watched(thread) {
+        for thread in &waiting {
+            if !retried(thread) && !watched(thread) {
+                self.queue_parked_claim_renewals(claimed, thread, None, now, margin, lease);
+            }
+        }
+        // The other threads with a live claim due, by the renewal's own rule.
+        let due_other: HashSet<&ThreadId> = claimed
+            .iter()
+            .filter_map(|item| item.claim.as_ref())
+            .filter(|claim| claim.lease_until > now && claim.lease_until.saturating_sub(now) <= margin)
+            .map(|claim| &claim.thread)
+            .filter(|thread| !waiting.contains(thread) && !retried(thread) && !watched(thread))
+            .collect();
+        if due_other.is_empty() {
+            return;
+        }
+        let on_jobs = match self.record.read_fast(|store| store.threads_with_active_notify_jobs()).await {
+            Ok(on_jobs) => on_jobs,
+            Err(why) => {
+                eprintln!("pill-hub: the claim keepalive could not read the threads waiting on a job: {why}");
+                return;
+            }
+        };
+        for thread in due_other.into_iter().filter(|thread| on_jobs.contains(*thread)) {
+            if self.thread(thread).await.is_some_and(|row| row.state != ThreadState::Archived) {
                 self.queue_parked_claim_renewals(claimed, thread, None, now, margin, lease);
             }
         }
