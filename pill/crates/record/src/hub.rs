@@ -4906,6 +4906,65 @@ pub(crate) fn suppress_job_ended_for_thread(ctx: &mut Ctx, job: &Job, thread: &T
     Ok(true)
 }
 
+/// Where `row`'s queue holds what came back for question `question` it asked
+/// a peer (`peer-answer:<question>:`), still waiting for a turn to take it.
+fn peer_answers_waiting(row: &Thread, question: &str) -> Vec<usize> {
+    let stem = format!("{PEER_ANSWER_MSG}{question}:");
+    (0..row.queued.len())
+        .filter(|&at| {
+            let message = &row.queued[at];
+            waits(row, message) && message.id.starts_with(&stem) && matches!(message.by, Actor::Thread { .. })
+        })
+        .collect()
+}
+
+/// Whether `message`, a peer's answer, marks the turn that reads it as
+/// whose doing it is (invariant 9): a routine's run's, or that of a word
+/// sent with the local key alone.
+fn marks_its_reader(message: &QueuedMessage) -> bool {
+    message.from_routine.is_some() || message.local_key
+}
+
+/// What came back for a question a thread asked a peer, as its queue still
+/// holds it to tell the thread ([`crate::SqliteStore::peer_answer_waits`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PeerAnswerWaits {
+    /// Nothing of it waits: a turn took it, or it was never queued.
+    No,
+    /// It waits, and the call's turn may read it as it stands: it marks no
+    /// turn, or that turn carries its mark already.
+    Free,
+    /// It waits, and marks the turn that reads it (invariant 9): the record
+    /// lets it go, marking the turn, before it is read (`hub.peer_observed`).
+    Marks,
+}
+
+/// How what came back for question `question` still waits in `asker`'s
+/// queue, for a call made in `turn` (None: between turns, or not known).
+/// What waits is what [`peer_answer_observed`] would let go for a call still
+/// running.
+pub(crate) fn peer_answer_waits(conn: &rusqlite::Connection, asker: &ThreadId, question: &str, turn: Option<&TurnId>) -> R<PeerAnswerWaits> {
+    let row = ctx::list::<Thread>(conn, "id = ?", &[Sql::Text(asker.to_string())])?.into_iter().next();
+    Ok(row.map_or(PeerAnswerWaits::No, |row| peer_answer_waits_on(&row, question, turn)))
+}
+
+/// [`peer_answer_waits`], on the asker's row.
+fn peer_answer_waits_on(row: &Thread, question: &str, turn: Option<&TurnId>) -> PeerAnswerWaits {
+    let holding = peer_answers_waiting(row, question);
+    if holding.is_empty() {
+        return PeerAnswerWaits::No;
+    }
+    // The turn the call was made in runs, so the row's marks are its own.
+    let its_turn = turn.is_some() && row.state == ThreadState::Running && row.turn.as_ref() == turn;
+    let carried = |message: &QueuedMessage| its_turn && (message.from_routine.is_none() || message.from_routine == row.turn_routine) && (!message.local_key || row.local_key);
+    let free = holding.iter().map(|&at| &row.queued[at]).all(|message| !marks_its_reader(message) || carried(message));
+    if free {
+        PeerAnswerWaits::Free
+    } else {
+        PeerAnswerWaits::Marks
+    }
+}
+
 /// `hub.peer_observed`: a thread's `op_wait` (or `op_cancel`) answered it
 /// what came back for question `question` it asked a peer. The message the
 /// record queued to tell it the same (`peer-answer:<question>:`, its asking
@@ -4932,18 +4991,12 @@ pub(crate) fn suppress_job_ended_for_thread(ctx: &mut Ctx, job: &Job, thread: &T
 /// turn is that turn's, whose the head of its queue says, one at rest does
 /// nothing, and where the calling turn is over (`turn`) the mark would fall
 /// on what another turn does, or on nothing. It stays queued for a turn of
-/// its own, and the hub answers no wait with it (`HubOps::observe_peer`).
+/// its own, and the hub answers no wait with it (`HubOps::may_answer`).
 pub(crate) fn peer_answer_observed(ctx: &mut Ctx, a: &command::PeerObserved) -> R<Output> {
     let Some(mut row) = ctx.get::<Thread>(a.asker.as_str())? else {
         return Ok(Output::Skipped { reason: "no such thread".into() });
     };
-    let stem = format!("{PEER_ANSWER_MSG}{}:", a.question);
-    let holding: Vec<usize> = (0..row.queued.len())
-        .filter(|&at| {
-            let message = &row.queued[at];
-            waits(&row, message) && message.id.starts_with(&stem) && matches!(message.by, Actor::Thread { .. })
-        })
-        .collect();
+    let holding = peer_answers_waiting(&row, &a.question);
     // The call can no longer be the asker's: why, if so.
     let runs = row.state == ThreadState::Running;
     let over = match &a.turn {
@@ -4951,7 +5004,7 @@ pub(crate) fn peer_answer_observed(ctx: &mut Ctx, a: &command::PeerObserved) -> 
         None if !runs && !row.holds_work => Some("asker is not running"),
         _ => None,
     };
-    let marked = holding.iter().any(|&at| row.queued[at].from_routine.is_some() || row.queued[at].local_key);
+    let marked = holding.iter().any(|&at| marks_its_reader(&row.queued[at]));
     if marked && (over.is_some() || row.state == ThreadState::Queued) {
         return crate::ctx::conflict("the answer waits in its asker's queue for a turn of its own: no turn of it runs now to read it");
     }
@@ -23558,5 +23611,53 @@ mod lapse_lines_tests {
         let other = format!("{TASK_FOCUS}Book the hall (`itm_01JD0000000000000000000001`): open");
         let text = format!("What happened:\n- {LEASE_LAPSED_PREFIX}Print the flyers\n- {other}");
         assert_eq!(without_lapse_lines(&scope, &text), Some(Some(format!("What happened:\n- {other}"))));
+    }
+}
+
+#[cfg(test)]
+mod peer_answers_waiting {
+    use super::*;
+
+    const ROUTINE: &str = "rtn_01JD0000000000000000000001";
+    const TURN: &str = "trn_01JD0000000000000000000001";
+
+    fn asker(row: serde_json::Value, answer: serde_json::Value) -> Thread {
+        let mut message = json!({ "id": "peer-answer:q1:01JD0000000000000000000001", "text": "8443", "by": { "kind": "thread", "thread": "thr_01JD0000000000000000000002" }, "at": 1 });
+        message.as_object_mut().unwrap().extend(answer.as_object().unwrap().clone());
+        let mut asker = json!({ "id": "thr_01JD0000000000000000000001", "title": "Asker", "state": "running", "turn": TURN, "origin": { "kind": "import", "from": "a test" }, "rev": 0, "created_rev": 0, "queued": [message] });
+        asker.as_object_mut().unwrap().extend(row.as_object().unwrap().clone());
+        serde_json::from_value(asker).unwrap()
+    }
+
+    /// An answer that marks no turn is anyone's to read; a routine's run's,
+    /// or one sent with the local key alone, only a turn's that carries the
+    /// same mark already, and that the call was made in.
+    #[test]
+    fn a_marked_answer_is_free_to_the_turn_that_carries_its_mark_alone() {
+        let (turn, later): (TurnId, TurnId) = (TURN.parse().unwrap(), "trn_01JD0000000000000000000002".parse().unwrap());
+        let (plain, routine, key) = (json!({}), json!({ "from_routine": ROUTINE }), json!({ "local_key": true }));
+        let both = json!({ "from_routine": ROUTINE, "local_key": true });
+        let (its, keyed) = (json!({ "turn_routine": ROUTINE }), json!({ "local_key": true }));
+        let another = json!({ "turn_routine": "rtn_01JD0000000000000000000009" });
+        let (clean, at_rest) = (json!({}), json!({ "turn_routine": ROUTINE, "state": "warm", "turn": null }));
+        use PeerAnswerWaits::{Free, Marks};
+        for (what, row, answer, turn, waits) in [
+            ("nobody's, to a clean turn", &clean, &plain, Some(&turn), Free),
+            ("nobody's, between turns", &clean, &plain, None, Free),
+            ("a run's, to a clean turn", &clean, &routine, Some(&turn), Marks),
+            ("a run's, to that run's turn", &its, &routine, Some(&turn), Free),
+            ("a run's, to another run's turn", &another, &routine, Some(&turn), Marks),
+            ("a run's, to a call of another turn", &its, &routine, Some(&later), Marks),
+            ("a run's, to a call between turns", &its, &routine, None, Marks),
+            ("a run's, to a turn over", &at_rest, &routine, Some(&turn), Marks),
+            ("the local key's, to a clean turn", &clean, &key, Some(&turn), Marks),
+            ("the local key's, to a turn of its own", &keyed, &key, Some(&turn), Free),
+            ("both, to a turn with one", &its, &both, Some(&turn), Marks),
+        ] {
+            assert_eq!(peer_answer_waits_on(&asker(row.clone(), answer.clone()), "q1", turn), waits, "{what}");
+        }
+        assert_eq!(peer_answer_waits_on(&asker(clean.clone(), routine.clone()), "q2", Some(&turn)), PeerAnswerWaits::No, "another question's");
+        let hubs = json!({ "by": { "kind": "hub" } });
+        assert_eq!(peer_answer_waits_on(&asker(clean, hubs), "q1", Some(&turn)), PeerAnswerWaits::No, "no thread's word, as `hub.peer_observed` reads it");
     }
 }

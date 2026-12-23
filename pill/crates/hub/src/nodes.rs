@@ -5615,6 +5615,9 @@ impl Inner {
                     eprintln!("pill-hub: node {node} did not carry out {}: {error}", applied.id);
                 }
                 forget_missing_catalog(sent, &applied);
+                // Whether a call's answer reached it: before any later frame
+                // of its thread's is read.
+                self.tools.applied(node, &applied);
                 let _ = self.runner.send(Msg::Applied { node: node.clone(), applied });
             }
             NodeFrame::Heartbeat(beat) => {

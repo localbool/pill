@@ -120,7 +120,7 @@ pub struct PeerFallback {
 /// for its asker (its asking turn was over, or runs on without waiting for
 /// it and is of another routine's run than the answer) counts as delivered
 /// here: the record knows whether a turn took that message yet, and a wait
-/// that answers it lets it go there (`hub.peer_observed`). So a queued
+/// that answers it has it let go there (`hub.peer_observed`). So a queued
 /// outcome keeps `delivered_to_thread` true ([`PeerOpWatch::undelivered`]
 /// false), and `op_wait` with `mode: "any"` never answers early for it; but
 /// while the turn that asked still runs (`asking_turn`) and no wait read
@@ -312,7 +312,7 @@ impl PeerWaits {
     /// queued as a message for it: its asking turn was over, or it runs
     /// still (`asking_turn`), of another routine's run than the answer. Kept
     /// as [`PeerWaits::settle_op`] keeps one delivered another way, marked
-    /// queued, so the `op_wait` that takes it lets that message go
+    /// queued, so the `op_wait` that takes it has that message let go
     /// (`hub.peer_observed`, [`TakenPeer::queued`]). Nothing is ever handed
     /// back for it: the message is the record's to deliver. It is kept
     /// delivered (`delivered_to_thread`, [`PeerOpWatch::undelivered`]
@@ -330,6 +330,16 @@ impl PeerWaits {
         let key = (thread.clone(), question.to_owned());
         if let Some(settled) = self.inner().settled.get_mut(&key) {
             settled.queued = false;
+            settled.asking_turn = None;
+        }
+    }
+
+    /// A wait's answer with what came back for question `question` of
+    /// `thread`, queued by the record, reached the thread: it is news to
+    /// its asking turn no more ([`PeerOpWatch::undelivered`]). It stays
+    /// marked queued: the record says whether its message still waits.
+    pub fn read_by_a_wait(&self, thread: &ThreadId, question: &str) {
+        if let Some(settled) = self.inner().settled.get_mut(&(thread.clone(), question.to_owned())) {
             settled.asking_turn = None;
         }
     }
@@ -495,23 +505,31 @@ impl PeerOpWatch {
 }
 
 /// An outcome an `op_wait` (or `op_cancel`) took ([`PeerOpWatch::take`]),
-/// held until its call answers with it: dropped first, what it took from
-/// the runner goes back to it, so a call cut short loses nothing.
+/// held until its thread has it: until the node of the call that answers
+/// with it says so ([`crate::ops`]). Dropped first, what it took from the
+/// runner goes back to it, so a call cut short, or an answer its node had
+/// nothing waiting for, loses nothing.
 pub struct TakenPeer {
     pub outcome: PeerOutcome,
     /// Its thread had it already (taken before, steered, queued).
     pub already: bool,
     /// The record queued it as a message for its thread: whether a turn
-    /// took that message yet is the record's to say, and the call that
-    /// answers with it lets that message go (`hub.peer_observed`) as the
-    /// last thing it does.
+    /// took that message yet is the record's to say, and it is let go
+    /// (`hub.peer_observed`) once the node of the call that answers with it
+    /// has that answer ([`crate::ops`]).
     pub queued: bool,
     back: Option<PeerFallback>,
     waits: Arc<PeerWaits>,
 }
 
 impl TakenPeer {
-    /// The call answers with it: it is the thread's now. Its outcome, and
+    /// Whether it was taken from the runner, which steers it should its
+    /// thread not have it after all: held until the node says it has.
+    pub fn owed(&self) -> bool {
+        self.back.is_some()
+    }
+
+    /// Its thread has it: it is never steered. Its outcome, and
     /// whether the thread had it already.
     pub fn delivered(mut self) -> (PeerOutcome, bool) {
         self.back = None;
@@ -971,11 +989,15 @@ mod tests {
         let later = waits.watch_op(&thread(1), "q2");
         assert_eq!(later.take().map(|taken| (taken.queued, taken.delivered())), Some((true, (answered("later"), true))));
 
-        // Once the record let its message go, a later take is unmarked.
+        // Read by a wait: still marked, as the record says what waits. Once
+        // the record let its message go, a later take is unmarked.
+        waits.read_by_a_wait(&thread(1), "q2");
+        assert_eq!(later.take().map(|taken| (taken.queued, taken.delivered())), Some((true, (answered("later"), true))));
         waits.mark_queued_observed(&thread(1), "q2");
         assert_eq!(later.take().map(|taken| (taken.queued, taken.delivered())), Some((false, (answered("later"), true))));
         // Nothing kept for it: nothing happens.
         waits.mark_queued_observed(&thread(1), "q9");
+        waits.read_by_a_wait(&thread(1), "q9");
         assert!(!waits.watch_op(&thread(1), "q9").settled());
 
         // One delivered another way is never marked queued, nor made so.

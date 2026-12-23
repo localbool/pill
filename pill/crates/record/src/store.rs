@@ -18,7 +18,7 @@ use crate::file::{DefaultDecider, FileDecider};
 use crate::migrate::{self, MigrateError, CURRENT_SCHEMA_VERSION, MIGRATIONS};
 use crate::said::{NoTranscripts, Transcripts};
 use crate::schema::SchemaError;
-use crate::hub::{whole_ms, HubTickTiming, SettleSpans, SettleTiming};
+use crate::hub::{whole_ms, HubTickTiming, PeerAnswerWaits, SettleSpans, SettleTiming};
 use crate::{feed, hub, reduce, schema};
 
 /// The notes on one page, by the page their body names.
@@ -2793,6 +2793,14 @@ impl SqliteStore {
     /// `undelivered`).
     pub fn job_end_waits(&self, job: &Job, thread: &ThreadId) -> Result<bool, StoreError> {
         Ok(hub::job_end_waits(&self.conn, job, thread)?)
+    }
+
+    /// Whether what came back for question `question` still waits in
+    /// `asker`'s queue to tell it, no turn having taken it (`op_wait`'s
+    /// `already_delivered` for a `pa_` handle), and whether a call made in
+    /// `turn` may read it as it stands ([`PeerAnswerWaits`]).
+    pub fn peer_answer_waits(&self, asker: &ThreadId, question: &str, turn: Option<&TurnId>) -> Result<PeerAnswerWaits, StoreError> {
+        Ok(hub::peer_answer_waits(&self.conn, asker, question, turn)?)
     }
 
     /// The jobs that made and kept the sandbox `sandbox` and say so

@@ -1393,6 +1393,10 @@ fn a_queued_answer_a_wait_answered_first_leaves_the_askers_queue() {
     assert_eq!(waiting.len(), 1);
     assert!(waiting[0].starts_with(&format!("{}{q1}:", pill_record::PEER_ANSWER_MSG)), "found by its question: {}", waiting[0]);
 
+    let waits = |w: &World, asker: &ThreadId, question: &str| w.store.peer_answer_waits(asker, question, None).unwrap() == pill_record::PeerAnswerWaits::Free;
+    assert!(waits(&w, &kit, &q1), "said to wait, as a wait reads it before it answers");
+    assert!(!waits(&w, &quotes, &q1) && !waits(&w, &kit, "01JD0000000000000000000000"), "its own asker's alone, by its question");
+
     // Another asker's (running a turn of its own, so its queue is what is
     // read), or a question never queued: nothing goes.
     takes_head(&mut w, &quotes);
@@ -1409,7 +1413,7 @@ fn a_queued_answer_a_wait_answered_first_leaves_the_askers_queue() {
     assert!(matches!(let_go.output, Output::Done), "{:?}", let_go.output);
     let left = events_of(&let_go.events, EventKind::ThreadQueuedCancelled);
     assert_eq!((left.len(), left[0].detail["message"].as_str(), left[0].detail["question"].as_str()), (1, Some(waiting[0].as_str()), Some(q1.as_str())));
-    assert!(queued_ids(&w, &kit).is_empty(), "nothing left to wake it");
+    assert!(queued_ids(&w, &kit).is_empty() && !waits(&w, &kit, &q1), "nothing left to wake it");
     assert!(skipped(&w.hub(observed(&kit, &q1)).unwrap()), "let go once");
     w.hub(ends(&kit, &second)).unwrap();
     assert!(row(&w, &kit).queued.is_empty() && row(&w, &kit).state != ThreadState::Queued, "at rest, nothing queued to wake it");
@@ -1423,6 +1427,7 @@ fn a_queued_answer_a_wait_answered_first_leaves_the_askers_queue() {
     let message = queued_ids(&w, &kit)[0].clone();
     takes_head(&mut w, &kit);
     assert_eq!(row(&w, &kit).turn_message.as_deref(), Some(message.as_str()));
+    assert!(!waits(&w, &kit, &q2), "taken by the running turn: it has it");
     assert!(skipped(&w.hub(observed(&kit, &q2)).unwrap()), "the running turn's own message");
     assert_eq!(queued_ids(&w, &kit), vec![message.clone()], "the hub's to take out");
     w.hub(Command::HubQueuedSent(QueuedOne { thread: kit.clone(), message })).unwrap();
