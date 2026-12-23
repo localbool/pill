@@ -1237,6 +1237,114 @@ for (const [width, height] of [[390, 844], [834, 1194]])
     }
   });
 
+// A routine's run rows stay listed too: Settle becomes Restore in place, so a row left swiped, or still held in a long
+// swipe, closes as its thread settles or comes back. And its Latest is a thread's own row: a run that starts brings a new
+// one, never the swiped row with another run under it.
+for (const [width, height] of [[390, 844], [834, 1194]])
+  test(`a routine's runs at ${width}: a row whose thread settles, or comes back, while swiped closes; a new run never takes the swiped Latest row's place`, async (t) => {
+    const app = await openApp({ width, height, signal: t.signal });
+    try {
+      await underFinger(app);
+      const f = fingers(app);
+      const project = app.world.projects[0];
+      const routine = madeId(cmd(app.hub, "routine.create", { scope: { kind: "project", project }, name: "Weekly look", when: { kind: "manual" }, does: { kind: "turn", text: "Go.", to: { kind: "new_thread" } } }));
+      const start = (title) => madeId(cmd(app.hub, "thread.create", { project, title, origin: { kind: "routine", routine } }));
+      const older = start("Weekly look 1");
+      const first = start("Weekly look 2");
+      assert.ok(routine && older && first, J({ routine, older, first }));
+      const settledNow = (id) => rows(app.hub, "thread").find((t) => t.id === id)?.state === "archived";
+      const li = (id) => `document.querySelector(${J(`.main .rtr[data-thread-id="${id}"]`)})?.closest('li')`;
+      const settle = async (id, on) => {
+        cmd(app.hub, on ? "thread.archive" : "thread.unarchive", { thread: id });
+        await app.until(`!!${li(id)} && (${li(id)}.dataset.held === 'settled') === ${on}`, 10_000);
+      };
+      /** The threads under Latest and under History, as listed. */
+      const under = (label) => `(() => { const p = [...document.querySelectorAll('.main .rth > .rtk')].find((e) => e.textContent.trim() === ${J(label)}); return p ? [...document.querySelectorAll('ul[aria-labelledby="' + p.id + '"] .rtr')].map((b) => b.dataset.threadId) : []; })()`;
+      const latestIs = (id, history) => app.until(`JSON.stringify([${under("Latest")}, ${under("History")}]) === ${J(J([[id], history]))}`, 20_000);
+      await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "runs", id: ${J(routine)} } })`);
+      await latestIs(first, [older]);
+      await sleep(1200);
+      const hash = await app.run(`location.hash`);
+      /** Shut, whole again, and the same row all along; the page not left. */
+      const shut = async (id, why) => {
+        await app.until(`!!${li(id)} && !${li(id)}.dataset.sw`, 3000).catch(async (e) => {
+          throw new Error(`${why}: still swiped: ${J(await app.run(`({ ...${li(id)}?.dataset })`))} (${e.message})`);
+        });
+        const at = await app.run(`({ same: ${li(id)} === window.__rr, moved: getComputedStyle(${li(id)}.querySelector('.rtr')).translate, hash: location.hash })`);
+        assert.deepEqual(at, { same: true, moved: "none", hash }, why);
+      };
+      const swipe = async (id) => {
+        await app.run(`(window.__rr = ${li(id)}, true)`);
+        await f.drag(li(id), -150, 0);
+        await app.until(`${li(id)}?.dataset.sw === 'open'`, 3000);
+        await sleep(300);
+      };
+      /** Held past a long swipe's mark: let go there, it would settle, or restore. */
+      const hold = async (id) => {
+        await app.run(`(window.__rr = ${li(id)}, true)`);
+        const finger = await f.press(li(id));
+        await finger.to(-Math.round((await f.box(li(id))).w * 0.8), 14);
+        await app.until(`${li(id)}?.dataset.sw === 'move' && 'swFull' in ${li(id)}.dataset`, 3000);
+        return finger;
+      };
+
+      // Latest's row and one of History's: the same row drawn in two lists.
+      for (const [id, where] of [[first, "Latest"], [older, "History"]]) {
+        await step(`${where}, open on Settle: settled elsewhere, it closes; open on Restore: back elsewhere, it closes`);
+        await swipe(id);
+        await settle(id, true);
+        await shut(id, `${where}: open on Settle as it settled`);
+        await swipe(id);
+        await settle(id, false);
+        await shut(id, `${where}: open on Restore as it came back`);
+      }
+
+      await step("held in a long swipe as it settles elsewhere: let go, it stays settled");
+      let finger = await hold(first);
+      await settle(first, true);
+      await shut(first, "held as it settled");
+      await finger.lift();
+      await sleep(600);
+      assert.ok(settledNow(first), "let go, it is not restored");
+      await shut(first, "let go after it settled");
+
+      await step("held in a long swipe as it comes back elsewhere: let go, it is not settled again");
+      finger = await hold(first);
+      await settle(first, false);
+      await finger.lift();
+      await sleep(600);
+      assert.ok(!settledNow(first), "let go, it is not settled");
+      await shut(first, "let go after it came back");
+
+      await step("Settle pressed in its own tray: settled, and the row closes");
+      await swipe(first);
+      await app.run(`${li(first)}.querySelector(':scope > .ra .stl').click()`);
+      await waitFor("settled from its tray", () => settledNow(first));
+      await shut(first, "Settle pressed in its tray");
+      await settle(first, false);
+      await sleep(300);
+
+      await step("Latest open on Settle as a new run starts: the new run has a row of its own, at rest");
+      await swipe(first);
+      const second = start("Weekly look 3");
+      await latestIs(second, [first, older]);
+      const now = await app.run(`({ reused: ${li(second)} === window.__rr, open: [...document.querySelectorAll('.main .rth li[data-sw]')].length })`);
+      assert.deepEqual(now, { reused: false, open: 0 }, "no row left swiped, and the new run's is not the one that was");
+
+      await step("Latest held in a long swipe as a new run starts: let go, neither run is settled");
+      finger = await hold(second);
+      const third = start("Weekly look 4");
+      await latestIs(third, [second, first, older]);
+      await finger.lift();
+      await sleep(600);
+      assert.deepEqual([third, second, first, older].map(settledNow), [false, false, false, false], "nothing settled");
+      assert.equal(await app.run(`document.querySelectorAll('.main .rth li[data-sw]').length`), 0, "nothing left swiped");
+      assert.equal(await app.run(`location.hash`), hash, "nothing opened");
+    } finally {
+      await app.close();
+    }
+  });
+
 // A mouse (desktop, 1440): a row's hover shows its `···` menu and Settle beside it (owner, 2026-12-22); More is a swiped
 // row's alone and never shows here.
 test("with a mouse a row's hover shows its `···` menu and Settle: no tray More", async (t) => {

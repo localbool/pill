@@ -35,7 +35,7 @@ import type { Choice } from "../thread/Picker";
 import { hubCheckIn } from "../thread/messageable";
 import { dragProps, refuseOurs } from "../attach/drag";
 import { ThreadActions, restore, settleSaid, snoozedUntil, wakeLabel } from "../shell/settle";
-import { swipeable } from "../shell/swipe";
+import { closeSwipedRow, swipeable } from "../shell/swipe";
 import { wakeNow } from "../shell/wake";
 import { runsNow } from "../shell/grouping";
 import { Page } from "../kit/Page";
@@ -253,12 +253,21 @@ function RunThread(props: { t: Row }): JSX.Element {
   const t = () => props.t;
   const wake = () => snoozedUntil(t(), wakeNow());
   const settled = () => t().state === "archived";
+  // The row stays listed as its thread settles or comes back, Restore where Settle stood: left swiped, or still under
+  // the finger, it closes, so letting go never undoes what just happened.
+  let swiped: HTMLElement | undefined;
+  createEffect(settled, (is, was) => {
+    if (swiped && was !== undefined && is !== was) closeSwipedRow(swiped);
+  });
   return (
     <li
       class="swr"
       data-held={settled() ? "settled" : wake() ? "snoozed" : undefined}
       {...dragProps(() => ({ kind: "thread", id: str(t().id), title: str(t().title) || "Run" }))}
-      ref={(li: HTMLLIElement) => swipeable(li, { full: () => (settled() ? restore(str(t().id)) : settleSaid(str(t().id))) })}
+      ref={(li: HTMLLIElement) => {
+        swiped = li;
+        swipeable(li, { full: () => (settled() ? restore(str(t().id)) : settleSaid(str(t().id))) });
+      }}
     >
       <button type="button" class="rtr" data-thread-id={str(t().id)} onClick={() => openThread(str(t().id), str(t().project) || null)}>
         {/* A run waiting in the queue for a slot is not running yet. */}
@@ -314,7 +323,9 @@ export function RunThreads(props: { routine: string; owns: boolean; class?: stri
       requestAnimationFrame(() => box?.querySelectorAll<HTMLElement>(".rtr")[at]?.focus());
     },
   );
-  const latest = () => (props.owns ? listed()[0] : undefined);
+  // One row or none, its thread's own as History's are: a run that starts while it is swiped open brings a new row, so
+  // Settle never lands on a run that was not there when the finger went down.
+  const latest = () => (props.owns ? listed().slice(0, 1) : []);
   const history = () => (props.owns ? listed().slice(1) : listed());
   const ids = { latest: uid("rtl"), history: uid("rth") };
   return (
@@ -323,17 +334,15 @@ export function RunThreads(props: { routine: string; owns: boolean; class?: stri
         <Show when={props.heading}>
           <h3 class="rt-th-h">Threads</h3>
         </Show>
-        <Show when={latest()}>
-          {(t) => (
-            <>
-              <p class="rtk" id={ids.latest}>
-                Latest
-              </p>
-              <ul class="rtu" aria-labelledby={ids.latest}>
-                <RunThread t={t()} />
-              </ul>
-            </>
-          )}
+        <Show when={latest().length}>
+          <p class="rtk" id={ids.latest}>
+            Latest
+          </p>
+          <ul class="rtu" aria-labelledby={ids.latest}>
+            <For each={latest()} keyed={(t) => str(t.id)}>
+              {(t) => <RunThread t={t()} />}
+            </For>
+          </ul>
         </Show>
         <Show when={history().length}>
           <p class="rtk" id={ids.history}>

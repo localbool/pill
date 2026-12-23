@@ -1,6 +1,6 @@
 // Pictures of Wave N5's gestures (UI Quality Gate L2/L3): a swipe back held part of the way (the pane following the
 // finger over the dimmed screen behind it), a row swiped right (Pin and Unread) and left (More and Settle, or Snooze on
-// an ask's row), on the sidebar, Agent Activity and the Inbox. Phone 390x844 and tablet 834x1194 under a finger (coarse
+// an ask's row), on the sidebar, Agent Activity, a routine's runs and the Inbox. Phone 390x844 and tablet 834x1194 under a finger (coarse
 // pointer); desktop 1440x900 with a mouse, at rest and hovered (no leading tray ever drawn there). The Inbox's list beside
 // an open ask under a finger too: an iPad on its side (wide, 1366x1024) and a touch desktop (deskfinger, 1440x900). Ink
 // (dark) and Paper (light). Not a test: what each picture measured is written to notes.txt beside it.
@@ -187,6 +187,31 @@ for (const [key, mode] of DEVICES.flatMap((d) => ["ink", "paper"].map((m) => [d,
           await app.until(`!!(${rowOf})`, 15_000);
           await sleep(400);
         };
+
+        // A routine's runs: Latest swiped open on Settle, then its thread settled elsewhere (it closes), then swiped again
+        // as a new run starts (the new Latest at rest, the old one closed in History).
+        await section("runs", async () => {
+          const routine = madeId(cmd(app.hub, "routine.create", { scope: { kind: "project", project }, name: "Weekly look", when: { kind: "manual" }, does: { kind: "turn", text: "Go.", to: { kind: "new_thread" } } }));
+          const start = (title) => madeId(cmd(app.hub, "thread.create", { project, title, origin: { kind: "routine", routine } }));
+          start("Weekly look, 7 December");
+          const run = start("Weekly look, 14 December");
+          const runLi = (id) => `document.querySelector('.main .rtr[data-thread-id="${id}"]')?.closest('li')`;
+          await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "runs", id: ${J(routine)} } })`);
+          await app.until(`!!${runLi(run)}`, 20_000);
+          await sleep(1200);
+          await swipeOpen(runLi(run), -150);
+          await picture(app, `${base}-runs-1-open`, runLi(run));
+          cmd(app.hub, "thread.archive", { thread: run });
+          await app.until(`${runLi(run)}?.dataset.held === 'settled'`, 10_000);
+          await picture(app, `${base}-runs-2-settled`, runLi(run), 900);
+          cmd(app.hub, "thread.unarchive", { thread: run });
+          await app.until(`!!${runLi(run)} && ${runLi(run)}.dataset.held !== 'settled'`, 10_000);
+          await swipeOpen(runLi(run), -150);
+          const next = start("Weekly look, 21 December");
+          await app.until(`!!${runLi(next)}`, 10_000);
+          await picture(app, `${base}-runs-3-new-run`, runLi(next), 900);
+          await closeRows(app);
+        });
 
         // The Inbox's list beside an open ask: another ask's row swiped left (Snooze) and right, the open ask's own row
         // swiped left, and a Settled ask's (More and Restore).

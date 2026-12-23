@@ -851,7 +851,7 @@ test("swipe row's styles: the leading tray mirrors the trailing one, a 44px targ
   assert.ok(main.indexOf('import "./design/swipe-row.css";') > main.indexOf('import "./design/settle-touch.css";'), "after the tray it mirrors");
 });
 
-test("swipe row's call sites: the sidebar's rows, Home's, Agent Activity's, and both Inboxes' ask rows; an open ask never settles its thread", () => {
+test("swipe row's call sites: the sidebar's rows, Home's, Agent Activity's, a routine's runs, and both Inboxes' ask rows; an open ask never settles its thread", () => {
   const sidebar = source("shell/Sidebar.tsx");
   assert.match(sidebar, /fullLead: \(\) => \(props\.settled \? undefined : swipeLeadFull\(lead\(\)\)\)/);
   assert.match(sidebar, /<SwipeLead thread=\{props\.id\}/);
@@ -862,6 +862,10 @@ test("swipe row's call sites: the sidebar's rows, Home's, Agent Activity's, and 
   assert.match(agents, /<ThreadActions id=\{props\.id\}/);
   assert.match(agents, /hapticTick\(\);\s*setFilter/);
   assert.match(agents, /createEffect\(settled, \(is, was\) => \{\s*if \(swiped && was !== undefined && is !== was\) closeSwipedRow\(swiped\);\s*\}\);/, "a row that settles, or comes back, while swiped closes");
+  const runs = source("runs/Runs.tsx");
+  assert.match(runs, /createEffect\(settled, \(is, was\) => \{\s*if \(swiped && was !== undefined && is !== was\) closeSwipedRow\(swiped\);\s*\}\);/, "a routine's run row too");
+  assert.equal(runs.match(/<For each=\{(latest|history)\(\)\} keyed=\{\(t\) => str\(t\.id\)\}>\s*\{\(t\) => <RunThread t=\{t\(\)\} \/>\}/g)?.length, 2, "Latest and History: a row is one thread's own");
+  assert.equal(runs.match(/<RunThread /g)?.length, 2, "and drawn nowhere else");
   for (const p of ["asks/NeedsYou.tsx", "asks/MobileInbox.tsx"]) {
     const s = source(p);
     assert.match(s, /full: \(\) => \(settled\(\) \? restore\(thread\(\)\) : snoozeFirst\(\)\)/, `${p}: a long swipe left snoozes, never settles`);
