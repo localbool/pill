@@ -181,7 +181,7 @@ describe("the Deliverable Surface under a finger", () => {
     // keeps Notes open and draws no panel (#30808 M1). Either way nothing is kept of the panel that was, and it comes
     // back at half (never whole, rising from the foot with the file already cut for it).
     assert.match(code, /const notesShown = \(\) => notesOpen\(\) && offersNotes\(\) && props\.placement !== "inline" && props\.placement !== "compare";/);
-    assert.match(code, /createEffect\(\s*\(\) => \(notesShown\(\) \? sheetEl\(\) : null\),\s*\(el\) => \{\s*if \(!el\) \{[\s\S]{0,500}?setSheetEl\(null\);\s*setDetent\("half"\);\s*return;\s*\}/);
+    assert.match(code, /const drawnSheet = createMemo\(\(\) => \(notesShown\(\) \? sheetEl\(\) : null\)\);\s*createEffect\(\s*drawnSheet,\s*\(el\) => \{\s*if \(!el\) \{[\s\S]{0,500}?setSheetEl\(null\);\s*setDetent\("half"\);\s*return;\s*\}/);
     assert.match(code, /<Show when=\{notesShown\(\)\}>\{notesPanel\(\)\}<\/Show>/);
     assert.match(code, /data-sheet=\{notesShown\(\) \? detent\(\) : undefined\}/);
     assert.equal(code.split('notesOpen() && offersNotes() && props.placement !== "inline" && props.placement !== "compare"').length - 1, 1, "what draws the panel is said once");
