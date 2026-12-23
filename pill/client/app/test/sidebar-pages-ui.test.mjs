@@ -447,7 +447,11 @@ test("browser: a card dragged to a side reaches a column that was off screen, le
         .u-kanban { scroll-snap-type: ${snap}; scroll-behavior: smooth; } .u-kcol { scroll-snap-align: start; }</style></head>
         <body><div class="u-kanban">${[0, 1, 2, 3, 4, 5].map(col).join("")}</div></body></html>`);
       await page.evaluate(`window.moves = []; (${makeUi.toString()})().kanban(document.querySelector(".u-kanban"), { onMove: (...a) => moves.push(a) });
-        for (const c of document.querySelectorAll(".u-kcard")) c.draggable = false;`); // As iPadOS: no drag of the browser's own.
+        for (const c of document.querySelectorAll(".u-kcard")) c.draggable = false; // As iPadOS: no drag of the browser's own.
+        window.most = 0;
+        const board = document.querySelector(".u-kanban");
+        let was = board.scrollLeft;
+        board.addEventListener("scroll", () => { most = Math.max(most, Math.abs(board.scrollLeft - was)); was = board.scrollLeft; });`);
       const card = await page.locator('[data-id="c0"]').boundingBox();
       const y = card.y + card.height / 2;
       await page.mouse.move(card.x + card.width / 2, y);
@@ -458,6 +462,8 @@ test("browser: a card dragged to a side reaches a column that was off screen, le
         const b = document.querySelector(".u-kanban");
         return Math.abs(b.scrollLeft) >= b.scrollWidth - b.clientWidth - 1 && document.querySelector('[data-col="s5"]').getAttribute("data-drop") === "true";
       }, null, { timeout: 10000 });
+      const most = await page.evaluate(() => window.most);
+      assert.ok(most > 0 && most < 140, `${what}: it glides, never a column at a time: ${most}px at most between two scrolls`);
       await page.mouse.up();
       assert.deepEqual(await page.evaluate(() => moves.map((m) => m.slice(0, 2))), [["c0", "s5"]], what);
       const at = () => page.evaluate(() => document.querySelector(".u-kanban").scrollLeft);
