@@ -1,23 +1,22 @@
 /* A thread or discussion renamed in place (shell/inlineRename.ts): its sidebar row becomes a field the row's own size,
    and the thread's title becomes a field in the title's own type. Nothing moves when either opens: the field sits in
    the box the words sat in, its words where the words were, in their size and weight. Both fields are one surface: a
-   capsule a tone deeper (`--control`) than the row on screen and the title's hover ground (`--control-g`), with no line
-   round it, so a rename never reads as a selected row (its ring, app.css). `--rn` is the capsule's room beside its
+   shape a tone deeper (`--control`) than the row on screen and the title's hover ground (`--control-g`), with no line
+   round it, so a rename never reads as a selected row (its ring, app.css). `--rn` is the field's room beside its
    words. Tokens only; the start edge is the row's and the title's. */
 
 /* ------------------------------------------------------------------ the sidebar row */
-.bd .app .col li.trw>.row-rn{--rn:12px;display:block;box-sizing:border-box;width:100%;min-width:0;height:32px;margin:0;padding:0 var(--rn);border:0;border-radius:var(--u-r-pill,999px);background:var(--control);color:var(--text);font:var(--t-ui);text-overflow:clip;caret-color:var(--text);-webkit-appearance:none;appearance:none}
+.bd .app .col li.trw>.row-rn{--rn:var(--side-in);display:block;box-sizing:border-box;width:100%;min-width:0;height:32px;margin:0;padding:0 var(--rn);border:0;border-radius:var(--row-r);background:var(--control);color:var(--text);font:var(--t-ui);text-overflow:clip;caret-color:var(--text);-webkit-appearance:none;appearance:none}
 .bd .app .col li.trw>.row-rn::placeholder{color:var(--text-2);opacity:1}
 .bd .app .col li.trw>.row-rn::selection{background:color-mix(in srgb,var(--text) 28%,transparent);color:var(--text)}
-/* Its words where the row's were: 8px in on a fold's rail and on the phone, whose rows stand 8px clear of the screen's
-   edges (sidebar-ux.css). */
-.bd .app .col .tfl-body li.trw>.row-rn{--rn:8px}
+/* Its words where the row's were, on a fold's rail too, by the column's own measures (sidebar-ux.css). */
+.bd .app .col .tfl-body li.trw>.row-rn{--rn:var(--fold-in)}
 /* The field has the whole row: no actions, no time, no wake beside it, on hover or not. */
 .bd .app .col li.trw[data-editing]>:is(.ra,.tr-at,.wk){display:none}
 /* Four `.ra`: as heavy as settle-touch.css's touch rule that keeps the actions for a screen reader
    (`li.trw:not([data-sw])>.ra.ra.ra.ra`), and later, so a row being renamed shows none of them on a touch screen too. */
 .bd .app .col li.trw[data-editing]>.ra.ra.ra.ra{display:none}
-.bd .app.phn .col li.trw>.row-rn{--rn:8px;width:calc(100% - 16px);height:44px;margin-inline:8px}
+.bd .app.phn .col li.trw>.row-rn{width:calc(100% - 16px);height:44px;margin-inline:8px}
 .bd .app.phn .col .tfl-body li.trw>.row-rn{width:100%;margin-inline:0}
 /* A finger's field keeps the row's own type: app.css sets every field to 16px under a coarse pointer (iOS zooms into a
    smaller one on focus), which grew a 13px row's words as it opened. Here that zoom cannot happen (index.html's
@@ -31,8 +30,8 @@
 .bd .app .col li.trw[data-reading=running-new]>.row-rn{font-weight:600 !important}
 .bd .app .col li.trw[data-reading=new]>.row-rn{font-weight:700 !important}
 
-/* A rename the hub refused, under the list it was made in. */
-.bd .app .col .rn-why{margin:4px 12px 0;color:var(--fault);font:var(--t-ui);overflow-wrap:anywhere}
+/* A rename the hub refused, under the list it was made in, on the rows' words. */
+.bd .app .col .rn-why{margin:4px var(--side-e) 0;color:var(--fault);font:var(--t-ui);overflow-wrap:anywhere}
 
 /* ------------------------------------------------------------------ the thread's title */
 /* The heading holds the title's button (or its field), however many lines the title wraps to. It clips nothing (the

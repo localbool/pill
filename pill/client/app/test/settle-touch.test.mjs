@@ -280,8 +280,8 @@ test("settle and snooze by touch: swipe, a long swipe, no Select, Needs you, a r
     assert.ok(vw - g.pills.at(-1).right >= 8, `8px clear of the screen's edge: ${vw} - ${g.pills.at(-1).right}`);
     assert.ok(g.pills.every((p) => p.left >= g.li.left - 0.5 && p.right <= g.li.right + 0.5), `no pill cut at the row's edge: ${J(g)}`);
     assert.ok(g.lit, "the row being acted on is lit");
-    // Its lit ground's corners: the window's own 16px, all four (settle-touch.css), its pills cut at them.
-    assert.deepEqual(await app.run(`(() => { const cs = getComputedStyle(${rowOf(SETTLE)}); return [cs.borderTopLeftRadius, cs.borderTopRightRadius, cs.borderBottomRightRadius, cs.borderBottomLeftRadius, cs.overflow]; })()`), ["16px", "16px", "16px", "16px", "hidden"], "a swiped row's corners");
+    // Its lit ground's corners: the row's own 22px, all four (`--row-r`, sidebar-ux.css), its pills cut at them.
+    assert.deepEqual(await app.run(`(() => { const cs = getComputedStyle(${rowOf(SETTLE)}); return [cs.borderTopLeftRadius, cs.borderTopRightRadius, cs.borderBottomRightRadius, cs.borderBottomLeftRadius, cs.overflow]; })()`), ["22px", "22px", "22px", "22px", "hidden"], "a swiped row's corners");
     assert.ok(g.lines === 1 && Math.abs(g.h - restH) <= 1 && g.ink, `one line, in the text's own colour, at the height it had at rest (${restH}): ${J(g)}`);
 
     await step("More opens the row's sheet from the foot: Pin, Snooze's presets with their times, Rename and Copy ID; the row stays open under it");

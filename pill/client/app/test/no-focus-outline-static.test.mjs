@@ -193,7 +193,7 @@ test("the inline rename's field is a tone-stepped capsule with no line round it,
   const css = noComments(source("design/inline-rename.css"));
   assert.doesNotMatch(css, /outline/, "no outline in inline-rename.css");
   assert.doesNotMatch(css, /box-shadow/, "nor a ring drawn as a shadow");
-  assert.match(css, /li\.trw>\.row-rn\{[^}]*border:0;border-radius:var\(--u-r-pill,999px\);background:var\(--control\)/);
+  assert.match(css, /li\.trw>\.row-rn\{[^}]*border:0;border-radius:var\(--row-r\);background:var\(--control\)/);
   assert.match(css, /#th-title>\.th-title-in\{--rn:8px;[^}]*height:32px;margin-block:-3px;margin-inline:calc\(var\(--rn\) \* -1\) 0;padding:3px var\(--rn\);border:0;border-radius:var\(--u-r-pill,999px\);background:var\(--control\)/, "its room round the words taken back by its margin, nothing moved");
   assert.match(css, /\.th-title-btn:hover::before\{[^}]*inset:-3px -8px;[^}]*background:var\(--control-g\)/);
   // Forced colors draw every ground in one colour: there it is marked by a border inside the same box, 1.5px of padding given back.

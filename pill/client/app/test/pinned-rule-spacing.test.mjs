@@ -173,7 +173,7 @@ test("the rule is a 1px hairline drawn inside the row's edges, ignored by the po
   const rule = only(PIN_RULE);
   assert.deepEqual(
     { position: rule.decls.position, bottom: rule.decls.bottom, height: rule.decls.height, left: rule.decls.left, right: rule.decls.right, pe: rule.decls["pointer-events"], bg: rule.decls.background },
-    { position: "absolute", bottom: "-7px", height: "1px", left: "12px", right: "12px", pe: "none", bg: "var(--line)" },
+    { position: "absolute", bottom: "-7px", height: "1px", left: "var(--side-in)", right: "var(--side-in)", pe: "none", bg: "var(--line)" },
   );
   const line = sidebarCss.split("\n").find((l) => l.includes(`${PIN_RULE}{`));
   assert.ok(line && /\/\*\s*taste-skill-ignore:/.test(line), "the taste-skill-ignore note stays on the rule's line");

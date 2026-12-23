@@ -5,7 +5,7 @@
 //      drawn as the app draws them now (`display:block`), and again under the rule it had before (the column's two-line
 //      `-webkit-box`, put back for the picture alone), each its own picture, so the "…" can be seen drawn or not.
 //   2. All drawn in a column of 192 to 226px: Show less beside "Showing all M" keeps every letter (its words never
-//      cut, `scrollWidth <= clientWidth`), the token gives way; from a 212px column the token shows beside it, whole
+//      cut, `scrollWidth <= clientWidth`), the token gives way; from a 220px column the token shows beside it, whole
 //      words and token together in at least two of those widths (#42462 M5).
 //   The cut in 1. is measured from the row's natural width summed from the DOM (its padding, borders, gaps, arrow, and
 //   each label's text by a Range, as they would stand uncut), never from a box WebKit sized, so it is 40px deep (#42462 M4).
@@ -31,10 +31,10 @@ const LIST = ".app.r27 > .col > section:not(.tfl)";
 const MORE = `${LIST} .row.sb-more[data-more-toggle=expand]`;
 const LESS = `${LIST} .row.sb-more[data-more-toggle=collapse]`;
 // The rule Show N more's words had before: the column's two-line box (board9c.css), which WebKit clips with no "…".
-// The narrow band (#42462 M5). On the iPad at 1366 the row's content box is the column less 52px (8px start, 20px end,
-// 12px each side of the row), so its token, off under 160px of it (`@container`), shows from a 212px column: three
+// The narrow band (#42462 M5). On the iPad at 1366 the row's content box is the column less 60px (8px start, 20px end,
+// 16px each side of the row), so its token, off under 160px of it (`@container`), shows from a 220px column: three
 // widths under that (the token gives way) and three over it (Show less whole beside "Showing all M").
-const BAND = [192, 198, 204, 214, 220, 226];
+const BAND = [200, 206, 212, 222, 228, 234];
 const OLD = `.bd .app .col li>.row.sb-more>.one{display:-webkit-box!important;-webkit-box-orient:vertical!important;-webkit-line-clamp:2!important}`;
 
 async function playwright() {

@@ -25,6 +25,9 @@
    its own over it or the next row's under it. The phone's square band keeps its own. */
 .bd .app:not(.phn,.phn *) ul.al.akrl>li.akr[data-sw]::before,.bd .app:not(.phn,.phn *) ul.al.akrl>li.akr[data-sw]+li.akr::before{opacity:0}
 .bd .app:not(.phn,.phn *) ul.al.akrl>li.akr[data-sw=close]::before,.bd .app:not(.phn,.phn *) ul.al.akrl>li.akr[data-sw=close]+li.akr::before{opacity:1;transition:opacity .22s ease-out}
+/* In the column the lit ground is as round as the row on it (`--row-r`, sidebar-ux.css), so neither shows a corner past
+   the other. */
+.bd .app .col li.trw[data-sw]{border-radius:var(--row-r)}
 .bd li:is([data-sw=move],[data-sw=open]){background:color-mix(in srgb,var(--control-g) 65%,transparent)}
 .bd li[data-sw=close]{transition:background-color .22s ease-out}
 .bd li[data-sw]>:is(.row,.ar,.rtr,.htr){position:relative;z-index:1;box-sizing:border-box;max-width:calc(min(var(--swf,100%),100%) - max(0px,calc(-1 * var(--sx,0px))));transform:none}
@@ -196,10 +199,11 @@ html[data-u-at="phone"] .sw-sheet.u-sheet.u-sheet-in{max-height:min(75dvh,calc(v
   /* The row's `···` and Settle (shown by a trackpad's hover or a keyboard's focus) each take a finger's 44px around
      their 28px faces: 8px over and under within the 44px row. The `···` alone (a settled row) reaches 12px before it
      and 4px after, to the row's own end and never past it. Beside Settle the two stand 12px apart, so neither reaches
-     over the other: the `···` 16px before it and none after, Settle the 12px between and 4px after, to the row's end. */
+     over the other: the `···` 16px before it and none after, Settle the 12px between and 4px after. In the column the
+     last of them reaches the row's end too (`--side-tray`, 8px, sidebar-ux.css). */
   .bd .app li:not([data-sw])>.ra.sw-ta{column-gap:12px}
   .bd .app li:not([data-sw])>.ra>:is(.row-more,.stl).ib{position:relative}
-  .bd .app li:not([data-sw])>.ra>:is(.row-more,.stl).ib::before{content:"";position:absolute;inset-block:-8px;inset-inline-start:-12px;inset-inline-end:-4px;border:0;background:none}
+  .bd .app li:not([data-sw])>.ra>:is(.row-more,.stl).ib::before{content:"";position:absolute;inset-block:-8px;inset-inline-start:-12px;inset-inline-end:calc(0px - var(--side-tray,4px));border:0;background:none}
   .bd .app li:not([data-sw])>.ra>.row-more.ib:has(~.stl)::before{inset-inline-start:-16px;inset-inline-end:0}
   .bd .app .col li.trw>.row{min-height:44px}
   /* The actions the keyboard reveals stand on the 44px row's first line, as the time they cover does. */

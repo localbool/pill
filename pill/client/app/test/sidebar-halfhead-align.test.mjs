@@ -131,7 +131,7 @@ function fingerHolds(name, g, { home = false } = {}) {
   }
   if (!home) check(!overlap(d.grip.box, d.plus.box), `${name}: Discussions' grip and + never overlap: ${J({ grip: d.grip.box, plus: d.plus.box })}`);
   check(d.gap === 0 && d.padRight === 0, `${name}: the head keeps no end inset and no gap of its own: ${J({ gap: d.gap, padRight: d.padRight })}`);
-  // The + ends about 16px in from the column's end, with the column's icons (its 32px circle 4px in from the end).
+  // The + ends about 16px in from the column's end, on the times' edge (its 32px circle 4px in from the end).
   check(d.plus.inkEnd >= 14.5 && d.plus.inkEnd <= 17, `${name}: the + ends about 16px in from the column's end: ${d.plus.inkEnd}`);
   check(d.plus.box.right >= g.edge - 0.5, `${name}: the +'s target reaches the column's end: ${d.plus.box.right} vs ${g.edge}`);
   // The +'s circle, 32px, round the + itself.
@@ -188,8 +188,8 @@ for (const mode of MODES) {
       const d0 = rest.discussions;
       check(d0.grip.box === null || d0.grip.box.width <= 0.5, `the grip takes no room at rest: ${J(d0.grip.box)}`);
       check(d0.padRight === 0 && d0.gap === 0, `no end inset and no gap of the head's own: ${J({ padRight: d0.padRight, gap: d0.gap })}`);
-      check(Math.abs(d0.plus.box.right - rest.edge) <= 0.5, `the +'s 32px box ends on the column's end: ${d0.plus.box.right} vs ${rest.edge}`);
-      check(d0.plus.inkEnd >= 10.5 && d0.plus.inkEnd <= 13, `the + ends about 12px in, on the counts' and times' edge: ${d0.plus.inkEnd}`);
+      check(Math.abs(rest.edge - d0.plus.box.right - 4) <= 0.5, `the +'s 32px box ends 4px in from the column's end: ${d0.plus.box.right} vs ${rest.edge}`);
+      check(d0.plus.inkEnd >= 14.5 && d0.plus.inkEnd <= 17, `the + ends about 16px in, on the counts' and times' edge: ${d0.plus.inkEnd}`);
       for (const c of rest.rhythm.counts) check(Math.abs(c - d0.plus.inkEnd) <= 1, `the + on the counts' end edge: ${d0.plus.inkEnd} vs ${c}`);
 
       for (const h of ["discussions", "outcomes"]) {
@@ -256,8 +256,8 @@ for (const mode of MODES) {
         check(g.discussions.grip === null, `Home: no grip with one half: ${J(g.discussions.grip)}`);
         if (surface === "phone") fingerHolds(`Home phone ${mode}`, g, { home: true });
         else {
-          check(Math.abs(g.discussions.plus.box.right - g.edge) <= 0.5, `Home: the + ends on the column's end: ${g.discussions.plus.box.right} vs ${g.edge}`);
-          check(g.discussions.plus.inkEnd >= 10.5 && g.discussions.plus.inkEnd <= 13, `Home: the + ends about 12px in: ${g.discussions.plus.inkEnd}`);
+          check(Math.abs(g.edge - g.discussions.plus.box.right - 4) <= 0.5, `Home: the + ends 4px in from the column's end: ${g.discussions.plus.box.right} vs ${g.edge}`);
+          check(g.discussions.plus.inkEnd >= 14.5 && g.discussions.plus.inkEnd <= 17, `Home: the + ends about 16px in: ${g.discussions.plus.inkEnd}`);
         }
       } finally {
         await app.close();

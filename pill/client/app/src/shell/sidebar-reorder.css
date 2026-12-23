@@ -29,7 +29,7 @@
 .ord li.og.lift>.ogh,.ord li.og.lift>.ogh .ic,.ord li.og.lift>.ogh .og-n{opacity:1;color:var(--text)}
 .ord.dragging li.og:not(.lift){transition:transform .14s cubic-bezier(.16,1,.3,1)}
 /* Under a page of outcomes (`OutcomePager`, Sidebar.tsx): Show K more fills the row; once more were shown a compact
-   Less stands at its end, its words on the column's end edge (12px in; 16 on the phone), a 44px target by touch. */
+   Less stands at its end, its words on the column's end edge (sidebar-ux.css), a 44px target by touch. */
 .og-pg{display:flex;align-items:center;gap:4px;margin-top:2px}
 .og-pg>.row{flex:1;min-width:0}
 .og-pg>.og-less{display:inline-flex;align-items:center;gap:4px;flex:0 0 auto;height:28px;padding-inline:8px 12px;border:0;border-radius:999px;background:none;color:var(--text-2);font:500 12px/1 var(--pd-sans);white-space:nowrap;cursor:pointer}

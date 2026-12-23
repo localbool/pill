@@ -161,10 +161,10 @@ test("a running thread (Home) and a running discussion (a project) show the runn
       assert.equal(f.run, true, J(f));
       assert.equal(f.at, null, `no "now" beside the running mark: ${J(f)}`);
       assert.equal(f.said.match(/, running/g)?.length, 1, `said running once: ${J(f)}`);
-      // The owner's R2 (UNIFIED_SPEC 7.1): every row keeps the same 48px end zone, running or not, and the running
-      // mark ends 12px in from the row's end, on the edge where the times end.
-      assert.ok(Math.abs(f.pad - 48) <= 0.5, `the 48px end zone: ${J(f)}`);
-      assert.ok(Math.abs(f.gap - 12) <= 1, `the mark ends 12px in, where the times do: ${J(f)}`);
+      // The owner's R2 (UNIFIED_SPEC 7.1): every row keeps the same 52px end zone, running or not, and the running
+      // mark ends 16px in from the row's end, on the edge where the times end.
+      assert.ok(Math.abs(f.pad - 52) <= 0.5, `the 52px end zone: ${J(f)}`);
+      assert.ok(Math.abs(f.gap - 16) <= 1, `the mark ends 16px in, where the times do: ${J(f)}`);
     };
 
     // A project's running discussion, one the seed keeps running if it shows (demo/seed.mjs `BUSY`): its running mark,

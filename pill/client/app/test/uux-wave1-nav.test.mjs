@@ -322,23 +322,27 @@ test("S3: wiring: the dock and More on the kit, the frame keeps the dock's room,
 
 // ------------------------------------------------------------------ S1, S2: the sidebar and the Compact frame
 
-test("S1: one start edge on the desktop as on the phone (Option A, #37062): headings, rows' words, fold marks on E = 12; a fold's rows on its name", () => {
+test("S1: one start edge on the desktop as on the phone (Option A, #37062): headings, rows' words, fold marks on E = 16; a fold's rows on its name", () => {
   const css = source("design/sidebar-ux.css");
   const w1 = css.slice(css.indexOf("Unified UX, Wave 1"));
   assert.ok(w1.length > 0, "the wave's block");
-  assert.match(w1, /\.bd \.app\.r27:not\(\.phn\)>\.col\{--side-in:12px\}/, "headings and the project's name on the rows' words (E = 12), as the phone's");
+  assert.match(w1, /\.bd \.app\.r27:not\(\.phn\)>\.col\{--side-in:16px;--side-e:var\(--side-in\);--side-tray:calc\(var\(--side-in\) - 8px\);--fold-in:16px\}/, "headings and the project's name on the rows' words (E = 16), as the phone's");
+  assert.match(w1, /\.bd \.app\.r27>\.col\{--row-r:16px;--row-zone:36px;--fold-gap:4px\}/, "a corner of half a one-line row, the end zone and a fold's gap, named once");
+  assert.match(w1, /\.bd \.app\.r27\.phn>\.col\{--row-r:22px;--side-in:8px;--side-e:16px;--fold-in:8px\}\n@media \(pointer:coarse\)\{\.bd \.app\.r27>\.col\{--row-r:22px\}\}/, "the phone's and a finger's 44px row: 22");
+  assert.ok(w1.includes(".bd .app.r27:not(.phn)>.col li>.row{padding-inline:var(--side-in)}"), "every row's words start, and what it ends with ends, 16px in");
   assert.match(w1, /\.col>\.pj,\s*\.bd \.app\.r27:not\(\.phn\)>\.col>section:not\(\.tfl\)>:is\(h3\.cl,\.cl-h\)\{padding-inline-start:var\(--side-in\)\}/, "a fold's head keeps no inset of its own");
-  assert.match(w1, /\.tfl>\.cl>\.fh\{display:flex;align-items:center;gap:6px;box-sizing:border-box;width:100%;padding-inline:12px;/, "a fold's head the column's width, its mark on E, its name on E + 20");
-  assert.match(w1, /\.tfl-body\{margin-block:2px 4px;margin-inline-start:19px;padding-inline-start:4px;border-inline-start:1px solid var\(--line\)\}/, "an open fold's rail at E + 7");
-  assert.match(w1, /\.tfl-body li>\.row\{box-sizing:border-box;width:100%;margin-inline:0;padding-inline-start:8px\}/, "its rows' words on the head's name (19 + 1 + 4 + 8 = 32)");
+  assert.match(w1, /\.tfl>\.cl>\.fh\{display:flex;align-items:center;gap:6px;box-sizing:border-box;width:100%;padding-inline:var\(--side-in\);/, "a fold's head the column's width, its mark on E");
+  assert.match(w1, /\.tfl-body\{margin-block:2px 4px;margin-inline-start:calc\(var\(--side-in\) \+ 7px\);padding-inline-start:var\(--fold-gap\);border-inline-start:1px solid var\(--line\)\}/, "an open fold's rail at E + 7");
+  assert.match(w1, /\.tfl-body li>\.row\{box-sizing:border-box;width:100%;margin-inline:0;padding-inline-start:var\(--fold-in\)\}/, "its rows' words as far inside their box as any row's (23 + 1 + 4 + 16 = 44)");
+  assert.match(w1, /\.fh>\.fh-lbl\{flex:1;min-width:0;margin-inline-start:calc\(var\(--fold-gap\) \+ var\(--fold-in\) - 12px\);/, "and the head's name on them (16 + 14 + 6 + 8 = 44)");
   assert.doesNotMatch(w1, /\.fh>\.(chv|rc)\{order:/, "the head in its DOM order: mark, name, count, chevron");
-  assert.match(w1, /li\.og>\.row\{padding-inline:12px var\(--rank\)\}/, "an Outcome's title at 12, not 44, by the words' direction");
-  assert.match(w1, /li\.og>\.ogh\{inset-inline:auto var\(--ogh-end\)/, "rank and grip 8px in from the column's end");
-  assert.match(w1, /ol\.ord\{--ogh-end:8px;/, "--ogh-end is 8px");
+  assert.match(w1, /li\.og>\.row\{padding-inline:var\(--side-in\) var\(--rank\)\}/, "an Outcome's title at 16, not 44, by the words' direction");
+  assert.match(w1, /li\.og>\.ogh\{inset-inline:auto var\(--ogh-end\)/, "rank and grip 12px in from the column's end");
+  assert.match(w1, /ol\.ord\{--ogh-end:calc\(var\(--side-in\) - 4px\);/, "--ogh-end is 12px, the rank's own 4 inside it");
   assert.match(w1, /ol\.ord\{[^}]*;--rank:calc\(var\(--ogh-end\) \+ var\(--ogh-w\) \+ var\(--cpr-gap\)\)\}/, "a title's room worked out from the rank's box, its end and the copy's gap");
-  // 8 + 40 + 4 = 52, 8 + 46 + 4 = 58, 8 + 54 + 4 = 66.
+  // 12 + 40 + 4 = 56, 12 + 46 + 4 = 62, 12 + 54 + 4 = 70.
   for (const [digits, px] of [["", 40], ['[data-digits="2"]', 46], ['[data-digits="3"]', 54]])
-    assert.match(w1, new RegExp(`ol\\.ord${digits.replace(/[[\]"]/g, "\\$&")}\\{(?:--ogh-end:8px;)?--ogh-w:${px}px[;}]`), `a rank of ${digits || "one"} digit(s) is ${px}px wide`);
+    assert.match(w1, new RegExp(`ol\\.ord${digits.replace(/[[\]"]/g, "\\$&")}\\{(?:--ogh-end:calc\\(var\\(--side-in\\) - 4px\\);)?--ogh-w:${px}px[;}]`), `a rank of ${digits || "one"} digit(s) is ${px}px wide`);
   assert.match(w1, /li\.og\.cpw>\.cpr\{inset-inline-end:var\(--rank\)\}/, "Copy ID 4px before the rank");
   assert.doesNotMatch(w1, /\.og-n\{order:-1\}/, "the rank stays after the grip, on the end edge");
   // The phone: one start edge at 16 (the list's name, headings, rows' words), the rows' boxes 8px in.
@@ -361,24 +365,26 @@ test("S1: one start edge on the desktop as on the phone (Option A, #37062): head
   assert.doesNotMatch(w1 + source("shell/dock.ts"), /--u-t-page|large title/, "no large title");
 });
 
-test("S1 (R2): one end edge: Draft, counts and marks beside a time end 56px before the column's end, times, counts, ranks and lone marks 20px (60 and 16 at 390)", () => {
+test("S1 (R2): one end edge: Draft, counts and marks beside a time end 60px before the column's end, times, counts, ranks and lone marks 24px (60 and 16 at 390)", () => {
   const css = source("design/sidebar-ux.css");
   const w1 = css.slice(css.indexOf("Unified UX, Wave 1"));
   const D = ".bd .app.r27:not(.phn)>.col ";
-  // Desktop: the column's 8px end inset, then the row's 48px end zone: the last track ends 56px in.
+  // Desktop: the column's 8px end inset, then the row's 52px end zone: the last track ends 60px in.
   assert.match(css, /\.bd \.app\.r27:not\(\.phn\)\{--side-end:max\(0px,8px - var\(--sb-gap,0px\)\)/);
-  assert.ok(w1.includes(`${D}li.trw:not(:has(>.wk))>.row{padding-inline-end:48px}`), "every row keeps the 48px end zone, with a time or without, at its end by the words' direction (#28179)");
+  assert.ok(w1.includes(`${D}li.trw:not(:has(>.wk))>.row{padding-inline-end:calc(var(--side-in) + var(--row-zone))}`), "every row keeps the 52px end zone, with a time or without, at its end by the words' direction (#28179)");
   assert.ok(w1.includes(`${D}li.trw>.row{grid-template-columns:minmax(0,1fr) repeat(4,max-content)}`));
   for (const [part, col] of [[".dft", 2], [":is(.rc,.np)", 3], [".mk", 4]]) assert.ok(w1.includes(`${D}li.trw>.row>${part}{grid-column:${col}}`), `${part} in track ${col}`);
-  // A time stands 12px in from the row's end (the app's rule) = 20px; a lone mark's 16px box is pulled into the end zone to the same edge.
+  // A time stands 16px in from the row's end (the app's rule) = 24px; a lone mark's 16px box is pulled into the end zone to the same edge.
   // Both by the words' direction, so right to left (a `dir` attribute or a CSS `direction`) the mark never lands on the title (#28179).
-  assert.match(css, /\.bd \.app \.col li\.trw>\.tr-at\{position:absolute;top:0;inset-inline-end:12px;/);
-  assert.ok(w1.includes(`${D}li.trw:not(:has(>.tr-at,>.wk))>.row>.mk{grid-column:5;margin-inline-end:-36px}`), "a lone mark ends where the times do (56 - 36 = 20)");
-  assert.ok(w1.includes(".bd .app.r27:not(.phn)>.col>ul>li>.row>:is(.rc,.np){margin-inline-end:4px}"), "a nav row's count, the Inbox's (.np) too");
-  // Show N more's "2 unread" / "24 left" / "Showing all M" (Option A, #37062): the row's own 12px at its end (8 + 12 = 20).
-  assert.ok(w1.includes(`${D}li>.row.sb-more{padding-inline:12px}`), "Show N more's token on the same end edge");
-  assert.ok(w1.includes(`${D}ol.ord li.og>.ogh{inset-inline:auto var(--ogh-end);padding-block:0;padding-inline:2px 4px}`), "an Outcome's rank (8 + 8 + 4 = 20)");
-  assert.ok(w1.includes(`${D}ol.ord{--ogh-end:8px;`), "the rank's box 8px from the row's end");
+  assert.match(css, /\.bd \.app \.col li\.trw>\.tr-at\{position:absolute;top:0;inset-inline-end:var\(--side-in\);/);
+  assert.ok(w1.includes(`${D}li.trw:not(:has(>.tr-at,>.wk))>.row>.mk{grid-column:5;margin-inline-end:calc(0px - var(--row-zone))}`), "a lone mark ends where the times do (60 - 36 = 24)");
+  // A nav row's count, the Inbox's (.np) too, ends on the row's own end padding: no margin of its own.
+  assert.ok(w1.includes(`${D}li>.row{padding-inline:var(--side-in)}`));
+  assert.doesNotMatch(w1, /not\(\.phn\)>\.col>ul>li>\.row>:is\(\.rc,\.np\)/);
+  // Show N more's "2 unread" / "24 left" / "Showing all M" (Option A, #37062): the row's own 16px at its end (8 + 16 = 24), by that same rule.
+  assert.doesNotMatch(w1, /\.row\.sb-more\{padding-inline/, "Show N more's token on the same end edge");
+  assert.ok(w1.includes(`${D}ol.ord li.og>.ogh{inset-inline:auto var(--ogh-end);padding-block:0;padding-inline:2px 4px}`), "an Outcome's rank (8 + 12 + 4 = 24)");
+  assert.ok(w1.includes(`${D}ol.ord{--ogh-end:calc(var(--side-in) - 4px);`), "the rank's box 12px from the row's end");
   // Phone: rows 8px in, a 52px end zone (8 + 52 = 60 for the last track), and every end figure 16px from the screen's end.
   const P = ".bd .app.r27.phn>.col ";
   assert.ok(w1.includes(`${P}li.trw:not(:has(>.wk))>.row{padding-inline-end:52px}`));
@@ -423,16 +429,16 @@ test("S1: an Outcome's Copy ID stands 4px beside its rank on a desktop, on hover
   // Desktop: 4px before the rank's box on every row (a control of its own, not part of the rank), 24 by 28 on the first line,
   // never the middle of a tall row; "Later" keeps a one-digit rank's 40px; a settled outcome's copy on its first line
   // too. Every offset is the list's own custom properties, never a pixel figure worked out by hand.
-  assert.ok(w1.includes(`${D}ol.ord{--ogh-end:8px;--ogh-w:40px;--og-tag-w:40px;--ogh-touch-w:44px;--cpr-gap:4px;--rank:calc(var(--ogh-end) + var(--ogh-w) + var(--cpr-gap))}`), "the room the list's end keeps, named once, the title's worked out from it");
+  assert.ok(w1.includes(`${D}ol.ord{--ogh-end:calc(var(--side-in) - 4px);--ogh-w:40px;--og-tag-w:40px;--ogh-touch-w:44px;--cpr-gap:4px;--rank:calc(var(--ogh-end) + var(--ogh-w) + var(--cpr-gap))}`), "the room the list's end keeps, named once, the title's worked out from it");
   assert.ok(w1.includes(`${D}ol.ord li.og>.ogh{inset-inline:auto var(--ogh-end);padding-block:0;padding-inline:2px 4px}`), "the rank's box tight at its start");
   assert.ok(w1.includes(`${D}ol.ord li.og.cpw>.cpr{inset-inline-end:var(--rank)}`), "Copy ID 4px before the rank, on the title's room's edge");
   assert.ok(w1.includes(`${D}ol.ord li.og-later>.og-tag{box-sizing:border-box;inset-inline-end:var(--ogh-end);min-width:var(--og-tag-w)}`), "Later as wide as a one-digit rank, on the rank's end");
   assert.ok(w1.includes(`${D}ol.ord li.og.og-later.cpw>.cpr{inset-inline-end:calc(var(--ogh-end) + var(--og-tag-w) + var(--cpr-gap))}`), "Copy ID 4px before Later");
-  assert.ok(w1.includes(`${D}:is(ol.ord li.og,.tfl li).cpw>.cpr{top:2px;inset-inline:auto 4px;width:24px;height:28px;transform:none;background:var(--control-g)}`), "24 by 28 at top 2: the rank's middle (4 + 24 / 2 = 16), a settled row's first line (6 + 20 / 2 = 16)");
+  assert.ok(w1.includes(`${D}:is(ol.ord li.og,.tfl li).cpw>.cpr{top:2px;inset-inline:auto var(--side-tray);width:24px;height:28px;transform:none;background:var(--control-g)}`), "24 by 28 at top 2: the rank's middle (4 + 24 / 2 = 16), a settled row's first line (6 + 20 / 2 = 16)");
   // A focused rank shows by its colour: every ring is taken off app-wide (owner, 2026-12-15), the rank's too.
   assert.ok(source("design/no-focus-outline.css").includes(":focus-visible::after{outline:none !important}"), "no ring on a focused rank");
   assert.ok(source("shell/sidebar-reorder.css").includes(".ord li.og:hover>.ogh,.ord .ogh:focus-visible{color:var(--text)}"), "a focused rank brightens");
-  const sideRules = w1.slice(w1.indexOf(`${D}ol.ord{--ogh-end:8px`), w1.indexOf("The owner's R2 (UNIFIED_SPEC 7.1)"));
+  const sideRules = w1.slice(w1.indexOf(`${D}ol.ord{--ogh-end:`), w1.indexOf("The owner's R2 (UNIFIED_SPEC 7.1)"));
   assert.doesNotMatch(sideRules.replace(/\/\*[^]*?\*\//g, "").replace(/--ogh-w:\d+px/g, ""), /\.cpr\{inset-inline-end:\d+px\}|\b5[04]px\b|--rank:\d|var\(--rank\) - /, "no copy offset or title room worked out by hand (a rank's box width is named, not an offset)");
   assert.doesNotMatch(source("shell/Sidebar.tsx"), /data-rank-digits/, "no row says a rank width nothing reads");
   const tab = coarseAfter(`${D}ol.ord li.og.og-later.cpw>.cpr{inset-inline-end:calc(var(--ogh-end) + var(--og-tag-w) + var(--cpr-gap))}`);
@@ -441,7 +447,7 @@ test("S1: an Outcome's Copy ID stands 4px beside its rank on a desktop, on hover
   assert.doesNotMatch(tab, /\.cpr|\+ 44px/, "an iPad places no row copy and keeps no room for one");
   assert.ok(tab.includes(`${D}:is(ol.ord li.og,.tfl li.cpw)>.row{padding-block:12px}`), "12 + 20 + 12 = 44: a wrapped row's first line on the 22px middle");
   // An iPad's trackpad (a Magic Keyboard: `pointer:coarse`, `any-hover:hover`): the hovering copy on that 22px middle,
-  // 4px before a rank the finger's 44 widens (8 + 44 + 4 = 56).
+  // 4px before a rank the finger's 44 widens (12 + 44 + 4 = 60).
   assert.ok(w1.includes(`@media (any-hover:hover) and (pointer:coarse){\n  ${D}:is(ol.ord li.og,.tfl li).cpw>.cpr{top:8px}\n  ${D}ol.ord li.og.cpw>.cpr{inset-inline-end:max(var(--rank),calc(var(--ogh-end) + var(--ogh-touch-w) + var(--cpr-gap)))}\n}`), "a trackpad's copy on the 44px row's first line");
   // The phone: a wrapped title's row grows (not the phone's 44px row) and keeps board9c's 44px and 12px above and below.
   assert.ok(w1.includes(`${P}ol.ord li.og>.row,${P}.tfl li.cpw>.row{height:auto}`), "a wrapped row grows");

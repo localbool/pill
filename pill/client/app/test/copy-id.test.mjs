@@ -814,7 +814,7 @@ const outcomeShape = `(() => {
  * tall; an open row's copy ends 3.5 to 6px before its rank's (or "Later"'s) start, a control of its own and never
  * touching the rank, on its line (their middles within 1px), and both on the title's first line
  * (within 1.5px of its middle), inside its row and the window; the title's words stop before the rank; a settled row's
- * copy ends 4px or less from its row's end; a wrapped title's lines sit inside its row, never squeezed against its edges
+ * copy ends 8px from its row's end, where a thread's actions do; a wrapped title's lines sit inside its row, never squeezed against its edges
  * (4px or more clear). All by the words' direction: right to left (`shape.rtl`) the row's end, the rank and its copy
  * stand mirrored on the left.
  */
@@ -850,7 +850,7 @@ function faults(shape, rest = true) {
     const why = [];
     common(o, why);
     const off = shape.rtl ? o.cpr.l - o.li.l : o.li.r - o.cpr.r;
-    if (off < -0.5 || off > 4.5) why.push("copy not at its row's end");
+    if (Math.abs(off - 8) > 0.5) why.push("copy not where a thread's actions end");
     if (why.length) bad.push({ ...o, why });
   }
   return bad;
@@ -860,7 +860,7 @@ function faults(shape, rest = true) {
  * touch (the header and More copy instead): its copy is hidden (no box, no paint, no target); an open row's title stops
  * before its rank (or its "Later") and its row keeps only the rank's room at its end (never the rank's and a copy's); the rank stands on
  * the title's first line, a 44px target; a wrapped row grows to hold its lines (60px or more), never squeezed; a settled
- * row keeps the rows' 8px.
+ * row keeps the rows' own (16px; the phone's 8).
  */
 function noCopyFaults(shape) {
   const bad = [];
@@ -886,7 +886,7 @@ function noCopyFaults(shape) {
     const why = [];
     common(o, why);
     if (o.text.r > o.li.r + 0.5) why.push("title outside its row");
-    if (Math.abs(o.pad - 8) > 0.5) why.push("a settled row keeps room for a copy");
+    if (Math.abs(o.pad - (shape.phone ? 8 : 16)) > 0.5) why.push("a settled row keeps room for a copy");
     if (why.length) bad.push({ ...o, why });
   }
   return bad;
@@ -1175,8 +1175,8 @@ test("the sidebar's Outcomes on an iPad with a Magic Keyboard (a coarse pointer 
       const bad = faults(shape);
       assert.deepEqual(bad, [], `${at}: ${J(bad.slice(0, 3))}`);
       // The finger's rows (44px, the rank a 44px target), and no room kept for the copy: the rank's alone, a settled
-      // row the rows' 8px.
-      const room = [...shape.open.filter((o) => Math.abs(o.pad - o.room) > 0.5 || o.li.h < 43.5 || (o.ogh ?? o.tag).h < 43.5), ...shape.settled.filter((o) => Math.abs(o.pad - 8) > 0.5 || o.li.h < 43.5)];
+      // row the rows' own 16px.
+      const room = [...shape.open.filter((o) => Math.abs(o.pad - o.room) > 0.5 || o.li.h < 43.5 || (o.ogh ?? o.tag).h < 43.5), ...shape.settled.filter((o) => Math.abs(o.pad - 16) > 0.5 || o.li.h < 43.5)];
       assert.deepEqual(room, [], `${at}: 44px rows keeping no copy's room: ${J(room.slice(0, 3))}`);
       // Under the trackpad, #1 and a wrapped title's row: the copy on the first line's middle (22px), beside the rank.
       const tall = shape.open.findIndex((o) => o.text.lines >= 2);

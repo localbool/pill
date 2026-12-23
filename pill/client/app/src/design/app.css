@@ -1658,7 +1658,7 @@ textarea.dri::selection{background:color-mix(in srgb,var(--text) 22%,transparent
 /* Drafts: a thread or discussion left with words unsent says Draft, quietly, where its mark would sit.
    A new thread's or discussion's draft heads the list; Discard on hover or focus, and always on a touch screen. */
 .dft{flex:none;color:var(--text-2);font:var(--t-ui)}
-:is(.col,.srl) li>.row>.dft{grid-column:2;grid-row:1;align-self:start;margin-left:8px}
+:is(.col,.srl) li>.row>.dft{grid-column:2;grid-row:1;align-self:start;margin-inline-start:8px}
 .ndl{margin:0 0 2px;padding:0;list-style:none}
 .col li.ndr{position:relative}
 .col li.ndr>.ndx{position:absolute;top:0;inset-inline-end:4px;display:none;align-items:center;height:32px;border-radius:999px;background:var(--control-g)}

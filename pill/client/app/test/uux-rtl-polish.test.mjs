@@ -56,9 +56,9 @@ test("the sidebar's thread and draft rows: their end zone (time, snooze, actions
   for (const [s, b] of found) assert.deepEqual(physical(b), [], `${s}: a physical side in ${b}`);
   // The values the one end edge holds (uux-wave1-nav.test.mjs), each on the row's end.
   for (const r of [
-    ".bd .app .col li.trw>.tr-at{position:absolute;top:0;inset-inline-end:12px;",
-    ".bd .app.r27:not(.phn)>.col li.trw:not(:has(>.wk))>.row{padding-inline-end:48px}",
-    ".bd .app.r27:not(.phn)>.col li.trw:not(:has(>.tr-at,>.wk))>.row>.mk{grid-column:5;margin-inline-end:-36px}",
+    ".bd .app .col li.trw>.tr-at{position:absolute;top:0;inset-inline-end:var(--side-in);",
+    ".bd .app.r27:not(.phn)>.col li.trw:not(:has(>.wk))>.row{padding-inline-end:calc(var(--side-in) + var(--row-zone))}",
+    ".bd .app.r27:not(.phn)>.col li.trw:not(:has(>.tr-at,>.wk))>.row>.mk{grid-column:5;margin-inline-end:calc(0px - var(--row-zone))}",
     ".bd .app.r27.phn>.col li.trw:not(:has(>:is(.tr-at,.wk)))>.row>.mk{grid-column:5;margin-inline-end:-44px}",
     ".bd .app.r27.phn>.col li.trw>:is(.tr-at,.wk){inset-inline-end:16px}",
   ])
@@ -68,6 +68,8 @@ test("the sidebar's thread and draft rows: their end zone (time, snooze, actions
   assert.ok(app.includes(".col li.trw:has(>.wk)>.row{padding-inline-end:72px}"));
   // The actions' fade comes from the words, whichever side they are on.
   assert.ok(app.includes(".col li.trw>.ra:is([dir=rtl],[dir=rtl] *){background:linear-gradient(270deg,transparent,var(--control-g) 12px)}"));
+  // Draft keeps its 8px from the title on the title's side, and so ends on the times' edge right to left too.
+  assert.ok(app.includes(":is(.col,.srl) li>.row>.dft{grid-column:2;grid-row:1;align-self:start;margin-inline-start:8px}"));
   // A draft's files mark keeps its 6px on the words' side.
   assert.match(app, /\.col li\.ndr \.nda\{[^}]*margin-inline-end:6px;/);
   // A count or a mark keeps its 8px from the title on the title's side.
@@ -83,11 +85,9 @@ test("the sidebar's thread and draft rows: their end zone (time, snooze, actions
     for (const [s, b] of rules(t, /^\.row(?::where\([^)]*\))?$/)) assert.doesNotMatch(b, /text-align:(?:left|right)/, `${f} ${s}`);
     for (const [s, b] of rules(t, /^:is\(\.col,\.srl\) li>\.row>\.rc(?::where\([^)]*\))?$/)) assert.match(b, /text-align:end/, `${f} ${s}`);
   }
-  // A nav row's count ends on the one end edge, by the words' direction.
-  assert.ok(ux.includes(".bd .app.r27:not(.phn)>.col>ul>li>.row>:is(.rc,.np){margin-inline-end:4px}"));
-  // Show N more's token and Show less's count end on the end edge by the words' direction too.
-  assert.ok(ux.includes(".bd .app.r27:not(.phn)>.col li>.row.sb-more{padding-inline:12px}"));
-  assert.ok(ux.includes(".bd .app.r27:not(.phn)>.col .tfl-body li>.row.sb-more{padding-inline-start:8px}"));
+  // A nav row's count, Show N more's token and Show less's count end on the one end edge, by the words' direction.
+  assert.ok(ux.includes(".bd .app.r27:not(.phn)>.col li>.row{padding-inline:var(--side-in)}"));
+  assert.ok(ux.includes(".bd .app.r27>.col .tfl-body li>.row{box-sizing:border-box;width:100%;margin-inline:0;padding-inline-start:var(--fold-in)}"));
 });
 
 test("the assistant's selects: their words' room and chevron by the words' direction, never a physical right (#28179)", () => {
@@ -333,7 +333,7 @@ test("the sidebar's rows, project name, Outcome ranks, grips, Later and Copy ID:
   assert.match(num, /(?:^|;)text-align:end(?:;|$)/, "the rank's number on its box's end");
   for (const [s, b] of [...found, ...rules(ro, /\.og-n$/)]) assert.doesNotMatch(b, /(?:^|;)\s*text-align\s*:\s*(?:left|right)\b/, `${s}: a physical text-align`);
   // Every offset at the list's end (the rank's box, Later, the copy) is a logical inset, its room named once on the list.
-  assert.ok(ux.includes(".bd .app.r27:not(.phn)>.col ol.ord{--ogh-end:8px;--ogh-w:40px;--og-tag-w:40px;--ogh-touch-w:44px;--cpr-gap:4px;--rank:calc(var(--ogh-end) + var(--ogh-w) + var(--cpr-gap))}"));
+  assert.ok(ux.includes(".bd .app.r27:not(.phn)>.col ol.ord{--ogh-end:calc(var(--side-in) - 4px);--ogh-w:40px;--og-tag-w:40px;--ogh-touch-w:44px;--cpr-gap:4px;--rank:calc(var(--ogh-end) + var(--ogh-w) + var(--cpr-gap))}"));
   assert.ok(ro.includes(".ord .ogh{position:absolute;inset-inline-start:4px;top:4px;z-index:1;display:inline-flex;align-items:center;gap:4px;height:24px;padding-block:0;padding-inline:2px 4px;"), "a rank's grip: 2px on its start, 4px on its end");
   // A disclosure chevron (a fold's head, a section's head) points the words' way while closed, and down open: by the
   // `dir` attribute, never `:dir()`, which the build lowers to a dead `:lang()` list (css-dir-lowering.test.mjs).

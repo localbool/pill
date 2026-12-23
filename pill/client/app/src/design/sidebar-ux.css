@@ -191,7 +191,7 @@
 
 /* ------------------------------------------------------------------ threads in the member's order */
 /* When it last took a turn, on the row's first line at its right; the row's actions take its place on hover. */
-.bd .app .col li.trw>.tr-at{position:absolute;top:0;inset-inline-end:12px;display:flex;align-items:center;height:32px;font:var(--t-time);color:var(--text-2);white-space:nowrap;pointer-events:none}
+.bd .app .col li.trw>.tr-at{position:absolute;top:0;inset-inline-end:var(--side-in);display:flex;align-items:center;height:32px;font:var(--t-time);color:var(--text-2);white-space:nowrap;pointer-events:none}
 .bd .app .col li.trw:has(>.tr-at)>.row{padding-inline-end:48px}
 .bd .app .col li.trw:is(:hover,:focus-within,[data-sw])>.tr-at{visibility:hidden}
 .bd .app.phn .col li.trw>.tr-at{height:44px}
@@ -200,16 +200,17 @@
    a one-line row and a wrapped one alike. A snoozed row's wake time stands on the first line as the time does, never
    the middle of a wrapped row. */
 .bd .app .col li.trw>.wk{bottom:auto;height:32px}
+.bd .app.r27:not(.phn)>.col li.trw>.wk{inset-inline-end:var(--side-in)}
 .bd .app.phn .col li.trw>.wk{height:44px}
 /* A phone-width window under a mouse (a narrow desktop or PWA window) shows the actions on hover: as tall as the row. */
 .bd .app.phn .col li.trw>.ra{height:44px}
 @media (pointer:coarse){
   .bd .app .col li.trw>:is(.tr-at,.wk){height:44px}
-  .bd .app .col li.trw>.ra{height:44px}
+  .bd .app .col li.trw>.ra,.bd .app .col li.ndr>.ndx{height:44px}
 }
 
 /* Pinned: the pinned rows stand first, with a rule under the last of them where unpinned ones follow. */
-.bd .app .col li.trw.pin-end{margin-bottom:13px}.bd .app .col li.trw>.pin-rule{position:absolute;right:12px;bottom:-7px;left:12px;height:1px;background:var(--line);pointer-events:none} /* taste-skill-ignore: the brief asks for a divider here, centred in the 13px margin under the last pinned row (6px above + 1px rule + 6px below) so neither row's pill surface or focus ring touches the line, while the margin sits outside the li so its border box keeps the height swipe actions rely on */
+.bd .app .col li.trw.pin-end{margin-bottom:13px}.bd .app .col li.trw>.pin-rule{position:absolute;right:var(--side-in);bottom:-7px;left:var(--side-in);height:1px;background:var(--line);pointer-events:none} /* taste-skill-ignore: the brief asks for a divider here, centred in the 13px margin under the last pinned row (6px above + 1px rule + 6px below) so neither row's pill surface or focus ring touches the line, while the margin sits outside the li so its border box keeps the height swipe actions rely on */
 
 /* ------------------------------------------------------------------ Recommended: approve one, or sweep many */
 /* The tick has its own column after Quick view, so nothing moves when it is pointed at. */
@@ -374,19 +375,43 @@ html:is([data-u-kb],[data-u-kb-bar]) .bd .app.r27:not(.phn)>.th:has(>.term)>.cmp
 .bd .app.r27>.main{container-name:pane mn main}
 
 /* ------------------------------------------------------------------ S1: the sidebar, one start edge and one end edge */
-/* Desktop and iPad as the phone (Option A, waves/active #37062): one start edge E, 12px inside the column's content edge
-   (past its `--side-start`, #38434), for the
+/* Desktop and iPad as the phone (Option A, waves/active #37062): one start edge E, `--side-in` (16px) inside the column's
+   content edge (past its `--side-start`, #38434), for the
    project's name, each section's heading, every row's words, Show N more's arrow, a fold head's mark and the hairline's
-   start; one end edge 12px inside the column's end for times, counts, ranks, Show N more's token and a fold's chevron.
-   A row's box still starts on the column's edge, its words 12px inside it (E). A fold's head is a row of its own (its
-   box on the column's edge, its mark on E), so it keeps no inset of its own (`:not(.tfl)`). */
-.bd .app.r27:not(.phn)>.col{--side-in:12px}
+   start; one end edge the same 16px inside the column's end for times, counts, ranks, Show N more's token and a fold's
+   chevron. A row's box still starts on the column's edge, its words 16px inside it (E). A fold's head is a row of its own
+   (its box on the column's edge, its mark on E), so it keeps no inset of its own (`:not(.tfl)`).
+   The column's own measures (the owner's Option B, waves/active #59477), read by every rule below:
+   `--row-r`     a row's corner: half a one-line row (32 with a mouse, 44 under a finger and on the phone), so one line is
+                 a true pill and two lines a soft shape, never a curve that closes on its words;
+   `--side-in`   a row's room at each end, inside its box;
+   `--side-e`    E from the column's own edge, where no row's box stands between (the phone's rows stand 8px in);
+   `--side-tray` a row's 28px buttons (its actions, Discard, a settled Outcome's copy) from its end: their glyphs end on E;
+   `--row-zone`  what a thread's row keeps past that room for its time or its mark;
+   `--fold-gap`, `--fold-in` a fold's rows: their boxes in from the rail, and their words in from the box. */
+.bd .app.r27>.col{--row-r:16px;--row-zone:36px;--fold-gap:4px}
+.bd .app.r27:not(.phn)>.col{--side-in:16px;--side-e:var(--side-in);--side-tray:calc(var(--side-in) - 8px);--fold-in:16px}
+.bd .app.r27.phn>.col{--row-r:22px;--side-in:8px;--side-e:16px;--fold-in:8px}
+@media (pointer:coarse){.bd .app.r27>.col{--row-r:22px}}
+.bd .app.r27>.col li>.row,
+.bd .app.r27>.col .tfl>.cl>.fh{border-radius:var(--row-r)}
+/* A two-line title breaks into even lines, never one word alone on its second; past two it is cut as before. */
+.bd .app.r27>.col li>.row>.one{text-wrap:balance}
+/* Every row's words start on E and what it ends with ends on the end edge: a nav row's count, a View's icon, Draft, Show
+   N more's token, a settled Outcome's title. The rows with more at their end (threads, ranked Outcomes) add to it. */
+.bd .app.r27:not(.phn)>.col li>.row{padding-inline:var(--side-in)}
 /* What the column holds starts on E in either direction (the project's name, a paged fold's "Loading", a rename's
    error): it aligns by the words' direction, never the physical `left` the column would hand down to it (right to left
    it stood at the column's far end). */
 .bd .app.r27>.col{text-align:start}
 .bd .app.r27:not(.phn)>.col>.pj,
 .bd .app.r27:not(.phn)>.col>section:not(.tfl)>:is(h3.cl,.cl-h){padding-inline-start:var(--side-in)}
+/* With a mouse a head's buttons draw their glyphs 12px inside their own boxes: the rest of the way to the end edge is the
+   head's. A finger's 44px boxes draw them 16 in already (sidebar-reorder.css), on that edge, and reach the column's end. */
+.bd .app.r27:not(.phn)>.col>.pj{padding-inline-end:calc(var(--side-in) - 12px)}
+@media not all and (pointer:coarse){
+  .bd .app.r27:not(.phn)>.col .hh-e{margin-inline-end:calc(var(--side-in) - 12px)}
+}
 
 /* Show N more, Show less and a hub's next page (`MoreRow`, Sidebar.tsx): an outline arrow on E, the words 6px after it
    in a control's muted ink (never an unread thread's weight), then one quiet token on the end edge: "2 unread" in full
@@ -408,10 +433,6 @@ html:is([data-u-kb],[data-u-kb-bar]) .bd .app.r27:not(.phn)>.th:has(>.term)>.cmp
    stays, and beside it Show N more's words are the ones cut. */
 .bd .app .col li>.row.sb-more{container-type:inline-size}
 @container (width < 160px){.bd .app .col li>.row.sb-more>.sb-meta{display:none}}
-/* Its arrow on E and its token on the end edge, by the words' direction; in an open fold's rail its arrow stands on the
-   rows' words, as they do. */
-.bd .app.r27:not(.phn)>.col li>.row.sb-more{padding-inline:12px}
-.bd .app.r27:not(.phn)>.col .tfl-body li>.row.sb-more{padding-inline-start:8px}
 
 /* The quiet hairline over the first fold, drawn only with rows above it (`:has(li)`) and a fold under them: 8px, the
    1px line, 8px, the same 17px under Discussions (the column's 20px gap less 12) and under Outcomes (its list is no
@@ -419,24 +440,25 @@ html:is([data-u-kb],[data-u-kb-bar]) .bd .app.r27:not(.phn)>.th:has(>.term)>.cmp
 .bd .app.r27>.col>section:not(.tfl):has(li)+.tfl{position:relative;margin-top:-12px;padding-top:9px}
 .bd .app.r27>.col>section>ol.ord:has(li)+.tfl{position:relative;margin-top:8px;padding-top:9px}
 .bd .app.r27>.col>section:not(.tfl):has(li)+.tfl::before,
-.bd .app.r27>.col>section>ol.ord:has(li)+.tfl::before{content:"";position:absolute;top:0;inset-inline:12px;height:1px;background:var(--line);pointer-events:none}
+.bd .app.r27>.col>section>ol.ord:has(li)+.tfl::before{content:"";position:absolute;top:0;inset-inline:var(--side-in);height:1px;background:var(--line);pointer-events:none}
 
-/* A fold's head (`FoldHead`): the column's whole width, its mark on E, its name 20px in from E, its count and chevron
-   on the end edge; 32px with a mouse, 44px under a finger (above) and on the phone (S3). */
+/* A fold's head (`FoldHead`): the column's whole width, its mark on E, its name on its rows' words (28px in from E; 20 on
+   the phone), its count and chevron on the end edge; 32px with a mouse, 44px under a finger (above) and on the phone (S3). */
 .bd .app.r27>.col .tfl>.cl{padding-inline:0}
-.bd .app.r27>.col .tfl>.cl>.fh{display:flex;align-items:center;gap:6px;box-sizing:border-box;width:100%;padding-inline:12px;text-align:start;cursor:pointer}
+.bd .app.r27>.col .tfl>.cl>.fh{display:flex;align-items:center;gap:6px;box-sizing:border-box;width:100%;padding-inline:var(--side-in);text-align:start;cursor:pointer}
 .bd .app.r27>.col .tfl>.cl>.fh>.fh-ic{flex:none;width:14px;height:14px}
-.bd .app.r27>.col .tfl>.cl>.fh>.fh-lbl{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:start}
+.bd .app.r27>.col .tfl>.cl>.fh>.fh-lbl{flex:1;min-width:0;margin-inline-start:calc(var(--fold-gap) + var(--fold-in) - 12px);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:start}
 .bd .app.r27>.col .tfl>.cl>.fh>.rc{flex:none;margin:0;font:500 12px/1 var(--pd-sans);color:var(--text-2);font-variant-numeric:tabular-nums}
 .bd .app.r27>.col .tfl>.cl>.fh>.chv{flex:none}
 .bd .app.r27>.col .tfl>.cl>.fh:hover{background:color-mix(in srgb,var(--control-g) 50%,transparent);color:var(--text)}
-/* Open, its rows hang on a 1px rail dropped from the mark's middle (E + 7), their words on the head's name (E + 20);
-   a row's pill starts 4px clear of the rail and ends on the column's own end, as every row's does. */
-.bd .app.r27>.col .tfl-body{margin-block:2px 4px;margin-inline-start:19px;padding-inline-start:4px;border-inline-start:1px solid var(--line)}
-.bd .app.r27>.col .tfl-body li>.row{box-sizing:border-box;width:100%;margin-inline:0;padding-inline-start:8px}
-/* A paged fold's "Loading" on its rows' words (E + 20), as they hang on the rail. */
-.bd .app.r27>.col .tfl-body .pgw{padding-inline-start:8px}
-/* An Outcome's title keeps 52, 58 or 66px clear at its end for a rank of one, two or three digits, so it never runs
+/* Open, its rows hang on a 1px rail dropped from the mark's middle (E + 7), their words on the head's name (E + 28): the
+   mark's 14 and its 6px gap less the rail's 8 are the 12 the name's margin takes off. A row's box starts 4px clear of the
+   rail, its words as far inside it as its time is at its end, and ends on the column's own end, as every row's does. */
+.bd .app.r27>.col .tfl-body{margin-block:2px 4px;margin-inline-start:calc(var(--side-in) + 7px);padding-inline-start:var(--fold-gap);border-inline-start:1px solid var(--line)}
+.bd .app.r27>.col .tfl-body li>.row{box-sizing:border-box;width:100%;margin-inline:0;padding-inline-start:var(--fold-in)}
+/* A paged fold's "Loading" on its rows' words, as they hang on the rail. */
+.bd .app.r27>.col .tfl-body .pgw{padding-inline-start:var(--fold-in)}
+/* An Outcome's title keeps 56, 62 or 70px clear at its end for a rank of one, two or three digits, so it never runs
    under its rank. The grip, then the rank, in the app's order: the rank ends on the one end edge (below), and so does
    a later outcome's "Later" (`.og-tag`, sidebar-reorder.css), in the same room. The rank's box is as wide on every row
    of a list (`ol.ord[data-digits]` sets its number's width), so grips and numbers stand in columns at rest. The list
@@ -444,24 +466,25 @@ html:is([data-u-kb],[data-u-kb-bar]) .bd .app.r27:not(.phn)>.th:has(>.term)>.cmp
    `--ogh-w` wide (40, 46 or 54px by its digits), "Later" `--og-tag-w` (a one-digit rank's box), a finger's rank
    `--ogh-touch-w`, and a copy keeps `--cpr-gap` before either, so it reads as a control of its own, never part of the
    rank (a focused rank shows by its colour alone: no-focus-outline.css takes every ring off). The title's room,
-   `--rank`, is worked out from them (8 + 40 + 4 = 52), so a change to any one moves rank, "Later" and copy together. */
-.bd .app.r27:not(.phn)>.col ol.ord{--ogh-end:8px;--ogh-w:40px;--og-tag-w:40px;--ogh-touch-w:44px;--cpr-gap:4px;--rank:calc(var(--ogh-end) + var(--ogh-w) + var(--cpr-gap))}
+   `--rank`, is worked out from them (12 + 40 + 4 = 56), so a change to any one moves rank, "Later" and copy together. */
+.bd .app.r27:not(.phn)>.col ol.ord{--ogh-end:calc(var(--side-in) - 4px);--ogh-w:40px;--og-tag-w:40px;--ogh-touch-w:44px;--cpr-gap:4px;--rank:calc(var(--ogh-end) + var(--ogh-w) + var(--cpr-gap))}
 .bd .app.r27:not(.phn)>.col ol.ord[data-digits="2"]{--ogh-w:46px}
 .bd .app.r27:not(.phn)>.col ol.ord[data-digits="3"]{--ogh-w:54px}
-.bd .app.r27:not(.phn)>.col ol.ord li.og>.row{padding-inline:12px var(--rank)}
+.bd .app.r27:not(.phn)>.col ol.ord li.og>.row{padding-inline:var(--side-in) var(--rank)}
 .bd .app.r27:not(.phn)>.col ol.ord li.og>.ogh{inset-inline:auto var(--ogh-end);padding-block:0;padding-inline:2px 4px}
 /* With a mouse, "Copy ID" (24 by 28) comes on hover or keyboard focus (copy-id.css), `--cpr-gap` (4px) before the
    rank's box, on its line: the rank's box (`--ogh-w`: its 2px and 4px padding, its 12px grip and 4px gap, a number
    18, 24 or 32px wide) starts `--cpr-gap` inside the title's room, so its copy ends on that room's edge (`--rank`) on
    every row, #1 in a list of a hundred too. "Later" keeps the one-digit rank's 40px, so a
-   later outcome's copy stands where a one-digit rank's does (8 + 40 + 4 = 52), in any list. A settled outcome's copy
-   ends 4px from the row's end. Never on the middle of a tall row: 28px at top 2 shares the rank's 24px at top 4 and
+   later outcome's copy stands where a one-digit rank's does (12 + 40 + 4 = 56), in any list. A settled outcome's copy
+   stands where a thread's actions do (`--side-tray`). Never on the middle of a tall row: 28px at top 2 shares the rank's 24px at top 4 and
    the first 20px line under the row's 6px (their middle, 16). Its own size, place and backdrop, over copy-id.css's
    finger's 44px (an iPad's trackpad is `pointer:coarse` too). */
 .bd .app.r27:not(.phn)>.col ol.ord li.og-later>.og-tag{box-sizing:border-box;inset-inline-end:var(--ogh-end);min-width:var(--og-tag-w)}
-.bd .app.r27:not(.phn)>.col :is(ol.ord li.og,.tfl li).cpw>.cpr{top:2px;inset-inline:auto 4px;width:24px;height:28px;transform:none;background:var(--control-g)}
+.bd .app.r27:not(.phn)>.col :is(ol.ord li.og,.tfl li).cpw>.cpr{top:2px;inset-inline:auto var(--side-tray);width:24px;height:28px;transform:none;background:var(--control-g)}
 .bd .app.r27:not(.phn)>.col ol.ord li.og.cpw>.cpr{inset-inline-end:var(--rank)}
 .bd .app.r27:not(.phn)>.col ol.ord li.og.og-later.cpw>.cpr{inset-inline-end:calc(var(--ogh-end) + var(--og-tag-w) + var(--cpr-gap))}
+.bd .app.r27:not(.phn)>.col .og-pg>.og-less{padding-inline-end:var(--side-in)}
 /* A finger (an iPad): the title keeps only its rank's room, no row has a copy of its own by touch alone (copy-id.css;
    the Outcome's page header and its More copy), and a trackpad's (a Magic Keyboard) hovers in no room of its own. The
    rank and "Later" stand on the first line, 44px tall from its top; the row's 12px above and below keep a one-line
@@ -473,27 +496,28 @@ html:is([data-u-kb],[data-u-kb-bar]) .bd .app.r27:not(.phn)>.th:has(>.term)>.cmp
   .bd .app.r27:not(.phn)>.col :is(ol.ord li.og,.tfl li.cpw)>.row{padding-block:12px}
 }
 /* An iPad's trackpad: the 28px copy on that first line's middle (8 + 14 = 22), `--cpr-gap` before the rank's box,
-   which a one-digit rank fills out to the finger's 44 (8 + 44 + 4 = 56). "Later" keeps its 52 (the heavier rule
+   which a one-digit rank fills out to the finger's 44 (12 + 44 + 4 = 60). "Later" keeps its 56 (the heavier rule
    above). */
 @media (any-hover:hover) and (pointer:coarse){
   .bd .app.r27:not(.phn)>.col :is(ol.ord li.og,.tfl li).cpw>.cpr{top:8px}
   .bd .app.r27:not(.phn)>.col ol.ord li.og.cpw>.cpr{inset-inline-end:max(var(--rank),calc(var(--ogh-end) + var(--ogh-touch-w) + var(--cpr-gap)))}
 }
 
-/* The owner's R2 (UNIFIED_SPEC 7.1): one end edge, one rhythm. Every thread's row keeps the same 48px end zone, with
+/* The owner's R2 (UNIFIED_SPEC 7.1): one end edge, one rhythm. Every thread's row keeps the same 52px end zone, with
    a time or without, so a title never wraps again when its thread starts or stops running. What a row ends with stands
-   on its first line and ends 12px in from the row's end, 20px before the column's end with its 8px inset: its time, or
+   on its first line and ends 16px in from the row's end, 24px before the column's end with its 8px inset: its time, or
    with no time its running mark, in the same place (the app draws the ring at the end of the mark's 16px box, so the
    box ends on that edge; like the time, it makes way for the row's actions). Draft, a thread row's count and a mark
-   beside a time come before that zone, each in its own track, ending 56px before the column's end. A snoozed row keeps
+   beside a time come before that zone, each in its own track, ending 60px before the column's end. A snoozed row keeps
    its own wider zone (the day and hour it wakes), the same in every row of its fold. A nav row's count, a section's
    count and an Outcome's rank end on the same edge as the times. */
-.bd .app.r27:not(.phn)>.col li.trw:not(:has(>.wk))>.row{padding-inline-end:48px}
+.bd .app.r27:not(.phn)>.col li.trw:not(:has(>.wk))>.row{padding-inline-end:calc(var(--side-in) + var(--row-zone))}
+.bd .app.r27:not(.phn)>.col li.trw:has(>.wk)>.row{padding-inline-end:calc(var(--side-in) + 60px)}
 .bd .app.r27:not(.phn)>.col li.trw>.row{grid-template-columns:minmax(0,1fr) repeat(4,max-content)}
 .bd .app.r27:not(.phn)>.col li.trw>.row>.dft{grid-column:2}
 .bd .app.r27:not(.phn)>.col li.trw>.row>:is(.rc,.np){grid-column:3}
 .bd .app.r27:not(.phn)>.col li.trw>.row>.mk{grid-column:4}
-.bd .app.r27:not(.phn)>.col li.trw:not(:has(>.tr-at,>.wk))>.row>.mk{grid-column:5;margin-inline-end:-36px}
+.bd .app.r27:not(.phn)>.col li.trw:not(:has(>.tr-at,>.wk))>.row>.mk{grid-column:5;margin-inline-end:calc(0px - var(--row-zone))}
 .bd .app.r27:not(.phn)>.col li.trw:is(:hover,:focus-within,[data-sw]):not(:has(>.tr-at,>.wk))>.row>.mk{visibility:hidden}
 /* While a row's actions show, its whole trailing zone gives way: the time, the wake time, a status mark beside them and
    Draft. The tray (`···`, and Settle beside it on an unsettled row) is wider than the time's zone, and its faded start
@@ -511,8 +535,17 @@ html:is([data-u-kb],[data-u-kb-bar]) .bd .app.r27:not(.phn)>.th:has(>.term)>.cmp
   .bd .app .col li.trw:not([data-sw]):has(>.ra :focus-visible)>.row>.mk{visibility:hidden}
   .bd .app .col li.trw:not([data-sw]):has(>.ra :focus-visible)>.row>.dft{opacity:0}
 }
-/* The Inbox's count (.np, the member's own) ends on the same edge as Routines' and the Wiki's (.rc). */
-.bd .app.r27:not(.phn)>.col>ul>li>.row>:is(.rc,.np){margin-inline-end:4px}
+/* A row's actions end where its time does, on hover or a keyboard's focus; a draft row's Discard the same where a pointer
+   hovers. Where none does, Discard is a finger's 44px at the row's end, always there: Draft keeps clear of it. */
+.bd .app.r27:not(.phn)>.col li.trw>.ra{inset-inline-end:var(--side-tray)}
+@media (any-hover:hover){
+  /* Draft gives way to it, as a thread row's does to its actions (never cut under a plate of its own); by opacity, so it
+     stays in the row's words. The row keeps its hover's tone while the pointer is on Discard, beside its face. */
+  .bd .app.r27:not(.phn)>.col li.ndr>.ndx{inset-inline-end:var(--side-tray);background:none}
+  .bd .app.r27:not(.phn)>.col li.ndr:is(:hover,:focus-within)>.row{background:color-mix(in srgb,var(--control-g) 50%,transparent)}
+  .bd .app.r27:not(.phn)>.col li.ndr:is(:hover,:focus-within)>.row>.dft{opacity:0}
+}
+@media (any-hover:none){.bd .app.r27:not(.phn)>.col li.ndr>.row{padding-inline-end:calc(var(--side-in) + var(--row-zone))}}
 
 /* ------------------------------------------------------------------ S3: the phone's frame (Dock) */
 /* The phone's list runs edge to edge: one start edge at 16 for the list's name, its headings and its rows' words, and
@@ -665,6 +698,7 @@ html:is([data-u-kb],[data-u-kb-bar]) .bd .app.r27:not(.phn)>.th:has(>.term)>.cmp
 .bd .app .col li.trw.swept>.row :is(.one,.t){color:var(--text)}
 .bd .app .col li.trw.swept>.ra.ra,.bd .app .col li.trw.swept>:is(.tr-at,.wk),.bd .app .col li.trw.swept>.row>.mk,.bd .app .htl li.swr.swept>.ra.ra,.bd .app .htl li.swr.swept .ht-at{visibility:hidden}
 .bd .app .col li.trw.swept::after,.bd .app .htl li.swr.swept::after{content:"";position:absolute;top:50%;inset-inline-end:12px;z-index:3;width:18px;height:18px;translate:0 -50%;background:var(--text);-webkit-mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 18 18'%3E%3Cmask id='m'%3E%3Crect width='18' height='18' fill='white'/%3E%3Cpath d='M5.2 9.3l2.5 2.5 5.1-5.4' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/mask%3E%3Ccircle cx='9' cy='9' r='9' mask='url(%23m)'/%3E%3C/svg%3E") center/18px 18px no-repeat;mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 18 18'%3E%3Cmask id='m'%3E%3Crect width='18' height='18' fill='white'/%3E%3Cpath d='M5.2 9.3l2.5 2.5 5.1-5.4' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/mask%3E%3Ccircle cx='9' cy='9' r='9' mask='url(%23m)'/%3E%3C/svg%3E") center/18px 18px no-repeat;pointer-events:none}
+.bd .app.r27:not(.phn)>.col li.trw.swept::after{inset-inline-end:var(--side-in)}
 .bd .app.phn .col li.trw.swept::after,.bd .app .htl li.swr.swept::after{inset-inline-end:16px}
 /* Picked on Home (⌘-click, or Select in a row's sheet): ringed, as a picked row in the column. */
 .bd .app .htl li.swr[data-selected]>.htr{box-shadow:inset 0 0 0 1.5px var(--text-2)}
