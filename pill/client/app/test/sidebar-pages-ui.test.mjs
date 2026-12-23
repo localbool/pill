@@ -454,14 +454,17 @@ test("browser: a card dragged to a side reaches a column that was off screen, le
       await page.mouse.down();
       const x = dir === "rtl" ? 6 : 554;
       await page.mouse.move(x, y, { steps: 6 });
-      await page.waitForFunction(() => document.querySelector('[data-col="s5"]').getAttribute("data-drop") === "true", null, { timeout: 10000 });
+      await page.waitForFunction(() => {
+        const b = document.querySelector(".u-kanban");
+        return Math.abs(b.scrollLeft) >= b.scrollWidth - b.clientWidth - 1 && document.querySelector('[data-col="s5"]').getAttribute("data-drop") === "true";
+      }, null, { timeout: 10000 });
       await page.mouse.up();
       assert.deepEqual(await page.evaluate(() => moves.map((m) => m.slice(0, 2))), [["c0", "s5"]], what);
       const at = () => page.evaluate(() => document.querySelector(".u-kanban").scrollLeft);
       const end = await at();
       assert.ok(dir === "rtl" ? end < -500 : end > 500, `${what}: scrolled to ${end}`);
-      await page.waitForTimeout(150);
-      assert.equal(await at(), end, `${what}: still once let go`);
+      await page.waitForTimeout(400);
+      assert.ok(Math.abs((await at()) - end) <= 1, `${what}: still once let go`);
       assert.equal(await page.evaluate(() => document.querySelector(".u-kanban").style.scrollSnapType), "", what);
       await page.close();
     }
