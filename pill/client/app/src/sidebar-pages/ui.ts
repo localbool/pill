@@ -726,7 +726,7 @@ export function makeUi(words?: Partial<UiWords> | null): Ui {
         const px = Math.trunc(r.carry);
         r.carry -= px;
         if (px) {
-          // A board that snaps to its columns would pull each small step back: not while it scrolls here.
+          // A board that snaps to its columns would lurch from one to the next: not while it scrolls here.
           if (r.snap === null) {
             r.snap = r.box.style.scrollSnapType || "";
             r.box.style.scrollSnapType = "none";
