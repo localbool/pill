@@ -166,3 +166,39 @@ fn script(at: &Path, body: &str) {
     let made = Command::new("/bin/sh").args(["-c", "printf '#!/bin/sh\\n%s\\n' \"$2\" > \"$1\" && chmod 755 \"$1\"", "sh"]).arg(at).arg(body).status().unwrap();
     assert!(made.success(), "{}", at.display());
 }
+
+/// Has the repository at `own` say that the object `id` is in a pack of the
+/// one at `other`, a folder beside it: by a `multi-pack-index` whose name for
+/// that pack leads there. `other` is packed for it.
+pub fn name_a_pack_of(own: &Path, other: &Path, id: &str) {
+    assert_eq!(own.parent(), other.parent());
+    good(other, &["repack", "-a", "-d", "-q"]);
+    let packs = other.join(".git/objects/pack");
+    let index = std::fs::read_dir(&packs).unwrap().map(|entry| entry.unwrap().path()).find(|path| path.extension().is_some_and(|is| is == "idx")).unwrap();
+    // `<id> <type> <size> <size in the pack> <offset>`
+    let listed = good(other, &["verify-pack", "-v", index.to_str().unwrap()]);
+    let offset: u32 = listed.lines().find(|line| line.starts_with(id)).and_then(|line| line.split_whitespace().nth(4)).unwrap().parse().unwrap();
+    let id: Vec<u8> = (0..id.len()).step_by(2).map(|at| u8::from_str_radix(&id[at..at + 2], 16).unwrap()).collect();
+
+    let mut names = format!("../../../../{}/.git/objects/pack/{}\0", other.file_name().unwrap().to_str().unwrap(), index.file_name().unwrap().to_str().unwrap()).into_bytes();
+    names.resize(names.len().next_multiple_of(4), 0);
+    // How many ids start with each byte or one before it.
+    let fanout = (0..=255u8).flat_map(|first| u32::from(first >= id[0]).to_be_bytes()).collect();
+    let place = [0, offset].iter().flat_map(|number| number.to_be_bytes()).collect();
+    let chunks: [(&[u8; 4], Vec<u8>); 4] = [(b"PNAM", names), (b"OIDF", fanout), (b"OIDL", id), (b"OOFF", place)];
+
+    // Version 1, of SHA-1 ids, four chunks, on no other such file, one pack.
+    let mut file = b"MIDX\x01\x01\x04\x00\x00\x00\x00\x01".to_vec();
+    let mut at = (file.len() + (chunks.len() + 1) * 12) as u64;
+    for (name, chunk) in &chunks {
+        file.extend(*name);
+        file.extend(at.to_be_bytes());
+        at += chunk.len() as u64;
+    }
+    file.extend([0; 4]);
+    file.extend(at.to_be_bytes());
+    file.extend(chunks.into_iter().flat_map(|(_, chunk)| chunk));
+    // Its digest, which git checks only when asked to verify it.
+    file.extend([0; 20]);
+    std::fs::write(own.join(".git/objects/pack/multi-pack-index"), file).unwrap();
+}

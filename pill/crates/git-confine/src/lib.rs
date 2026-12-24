@@ -61,6 +61,12 @@ const DEPTH_MOST: usize = 64;
 /// by its name. (A caller that fetches a bundle of its own says so, `-c
 /// protocol.file.allow=always`.)
 ///
+/// `multiPackIndex`: that file (`objects/pack/multi-pack-index`) names the
+/// packs it is of, and git opens each by its name, `../` and all: another
+/// repository's of this machine. Unread, git takes the packs that are in the
+/// folder, each by its own index. (Said here, not looked for in the file: it
+/// may be written after a look at it.)
+///
 /// `lfs`: should the member's own Git LFS look for a file all the same
 /// ([`Confined::env`] tells it not to), it asks no server `.lfsconfig` names.
 const FIXED: &str = "\
@@ -68,6 +74,7 @@ const FIXED: &str = "\
 \tfsmonitor = false
 \tpager = cat
 \tlogAllRefUpdates = false
+\tmultiPackIndex = false
 [diff]
 \tsubmodule = short
 [submodule]

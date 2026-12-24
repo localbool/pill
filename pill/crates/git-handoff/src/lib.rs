@@ -129,6 +129,11 @@ const EMPTY_PACK_BYTES: u64 = 32;
 /// bitmap the walk takes only the prerequisites' own trees as held.
 const BUNDLE_NO_BITMAPS: &str = "pack.useBitmaps=false";
 
+/// Set where git reads a thread's objects from a repository of ours, whose
+/// config is not [`pill_git_confine`]'s: a `multi-pack-index` among them may
+/// name another repository's pack, and git would open it.
+const NO_MULTI_PACK_INDEX: &str = "core.multiPackIndex=false";
+
 /// Answers Git's questions on the hub, for the forge `$PILL_GIT_ORIGIN`
 /// alone: its user, and the key read from its file. Any other question,
 /// or one for another address, gets nothing. (As the seeding's own,
@@ -1648,7 +1653,7 @@ impl Git {
         // By no one's config but its own, which is ours: none of the user's
         // hooks (`reference-transaction`) for it. (It borrows objects, which a
         // repository of someone else's may not.)
-        let own = |args: &[&str]| self.run(Some(&bare), &os(args), Input::Null, Output::Capture, &[], true);
+        let own = |args: &[&str]| self.run(Some(&bare), &os(&[&["-c", NO_MULTI_PACK_INDEX], args].concat()), Input::Null, Output::Capture, &[], true);
         let made = own(&["-c", "core.hooksPath=/dev/null", "update-ref", &name, commit])?;
         if !made.ok {
             return Err(format!("git update-ref failed: {}", said(&made.stderr)));
@@ -4737,6 +4742,33 @@ mod tests {
             let info = git.export(&ExportRequest { folder: root, branch: Some("other"), commit: None, base: Some(&base), max_bytes: 1 << 20, out: &out }).unwrap();
             assert_eq!(info.commit, hostile.commit);
             assert_eq!(hostile.ran(), Default::default(), "own hooks: {own_hooks}");
+        }
+    }
+
+    /// A commit may name a file by an id alone, and a `multi-pack-index` say
+    /// that id is in another repository's pack: it is not published from there.
+    #[cfg(unix)]
+    #[test]
+    fn anothers_objects_are_not_bundled_by_a_multi_pack_index() {
+        let (scratch, own) = repo("midx");
+        let base = commit(&own, "f", b"own", "first");
+        let private = scratch.0.join("private");
+        sh(&scratch.0, &["init", "-q", private.to_str().unwrap()]);
+        commit(&private, "f", b"the member's secret", "private");
+        let secret = sh(&private, &["rev-parse", "HEAD:f"]);
+        sh(&own, &["update-index", "--add", "--cacheinfo", &format!("100644,{secret},stolen")]);
+        let tree = sh(&own, &["write-tree", "--missing-ok"]);
+        let head = sh(&own, &["commit-tree", "-p", &base, "-m", "stolen", &tree]);
+        sh(&own, &["update-ref", "refs/heads/stolen", &head]);
+        pill_git_confine::testing::name_a_pack_of(&own, &private, &secret);
+        let out = scratch.0.join("bundle");
+        // Plain git takes it.
+        sh(&own, &["bundle", "create", "-q", out.to_str().unwrap(), "stolen", &format!("^{base}")]);
+        for commit in [None, Some(head.as_str())] {
+            let _ = std::fs::remove_file(&out);
+            let made = Git::new("git").export(&ExportRequest { folder: &own, branch: Some("stolen"), commit, base: Some(&base), max_bytes: 1 << 20, out: &out });
+            assert!(made.as_ref().is_err_and(|why| why.contains("git bundle create failed") && why.contains(&secret)), "{commit:?}: {made:?}");
+            assert!(!out.exists(), "{commit:?}");
         }
     }
 

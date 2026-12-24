@@ -116,7 +116,7 @@ fn a_junction_holds_its_path_as_it_is() {
 
 #[cfg(unix)]
 mod real_git {
-    use super::super::testing::{git, good, Hostile};
+    use super::super::testing::{git, good, name_a_pack_of, Hostile};
     use super::*;
 
     struct Dir(PathBuf);
@@ -711,6 +711,56 @@ mod real_git {
         let said = String::from_utf8(git(&own, &fetch).stderr).unwrap();
         assert!(said.contains(".git/x/config"), "plain git reads it: {said}");
         assert!(refused(&own, &fetch).contains("borrows objects"));
+    }
+
+    /// Nor by a `multi-pack-index`, whose names for its packs git follows out
+    /// of the folder they are in: whatever the member's own config says of it.
+    #[test]
+    fn a_multi_pack_index_does_not_lead_to_anothers_pack() {
+        let dir = Dir::new();
+        let private = repo(&dir.0, "private");
+        let secret = good(&private, &["rev-parse", "HEAD:f"]).trim().to_owned();
+        let own = repo(&dir.0, "own");
+        let worktree = dir.0.join("worktree");
+        good(&own, &["worktree", "add", "-q", "-b", "more", worktree.to_str().unwrap()]);
+        let global = dir.0.join("global");
+        std::fs::write(&global, "[core]\n\tmultiPackIndex = true\n").unwrap();
+        let shows: [&[&str]; 3] = [&["cat-file", "blob", &secret], &["cat-file", "-p", &secret], &["show", &secret]];
+        for at in [&own, &worktree] {
+            assert!(!git(at, shows[0]).status.success());
+        }
+        name_a_pack_of(&own, &private, &secret);
+        for at in [&own, &worktree] {
+            for show in shows {
+                assert_eq!(good(at, show), "private\n", "plain git {show:?} reads it");
+                let held = held(at, show).unwrap();
+                for out in [command(&held, at).output(), command(&held, at).env("GIT_CONFIG_GLOBAL", &global).output()] {
+                    let out = out.unwrap();
+                    assert!(!out.status.success() && out.stdout.is_empty(), "{show:?}: {out:?}");
+                }
+            }
+            // Its own are read as before.
+            assert_eq!(run(at, &["show", "HEAD:f"]).1, "own\n");
+        }
+    }
+
+    /// One git made is no loss unread: all it is of is found without it.
+    #[test]
+    fn a_repository_with_a_multi_pack_index_is_read_whole() {
+        let dir = Dir::new();
+        let own = repo(&dir.0, "own");
+        good(&own, &["repack", "-d", "-q"]);
+        std::fs::write(own.join("f"), "two\n").unwrap();
+        good(&own, &["commit", "-q", "-a", "-m", "two"]);
+        good(&own, &["repack", "-d", "-q"]);
+        good(&own, &["multi-pack-index", "write"]);
+        assert!(own.join(".git/objects/pack/multi-pack-index").is_file());
+        assert!(good(&own, &["count-objects"]).starts_with("0 "), "all are in packs");
+        for args in [&["log", "-p", "--format=%H"][..], &["rev-list", "--objects", "--all"], &["status", "--porcelain"]] {
+            let (ok, out, said) = run(&own, args);
+            assert!(ok, "{args:?}: {said}");
+            assert_eq!(out, good(&own, args), "{args:?}");
+        }
     }
 
     /// git says what is in many a file of `.git`: a link among them, in any of
