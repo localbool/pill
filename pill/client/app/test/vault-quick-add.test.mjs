@@ -111,10 +111,27 @@ test("a chip carries what names an entry, and nothing else", () => {
   assert.match(read("thread/slash/VaultPicker.tsx"), /props\.onPick\(\{ name: e\.name, label: entryTitle\(e\), kind: e\.kind \}\)/);
 });
 
-test("the composer something was opened over: the one with the focus, while it takes chips and shows the same draft", () => {
+test("the composer something was opened over: the one with the focus, while it takes chips and shows the same draft", (t) => {
+  // A page of its own: its frames run as they are asked for (`frame`), its listeners by hand.
+  const page = { activeElement: null };
+  const heard = new Map();
+  let frames = [];
+  const frame = () => frames.splice(0).forEach((f) => f());
+  const stand = { document: { get activeElement() { return page.activeElement; }, addEventListener() {}, removeEventListener() {} }, window: { addEventListener: (n, f) => heard.set(n, f), removeEventListener: (n) => heard.delete(n) }, requestAnimationFrame: (f) => frames.push(f) };
+  const had = Object.fromEntries(Object.keys(stand).map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)]));
+  for (const [k, v] of Object.entries(stand)) Object.defineProperty(globalThis, k, { value: v, configurable: true, writable: true });
+  t.after(() => { for (const [k, d] of Object.entries(had)) d ? Object.defineProperty(globalThis, k, d) : delete globalThis[k]; });
   const made = (over = {}) => {
-    const c = { at: "thr_1", takes: true, on: true, calls: [], el: { isConnected: true, contains: (x) => x === c.caret }, caret: {}, ...over };
-    c.api = { field: () => (c.on ? c.el : undefined), draft: () => c.at, takesChips: () => c.takes, insert: (x) => c.calls.push(["insert", x]), focus: () => c.calls.push(["focus"]) };
+    const c = { at: "thr_1", takes: true, on: true, calls: [], words: "Use  now", sel: { start: 4, end: 4 }, el: { isConnected: true, contains: (x) => x === c.caret }, caret: {}, ...over };
+    c.api = {
+      field: () => (c.on ? c.el : undefined),
+      draft: () => c.at,
+      takesChips: () => c.takes,
+      words: () => c.words,
+      caret: () => c.sel,
+      insert: (x, at) => (c.calls.push(["insert", x, at]), (c.words = "Use # now"), (c.sel = { start: 6, end: 6 })),
+      focus: (at) => (c.calls.push(["focus", at]), (page.activeElement = c.inert ? null : c.caret)),
+    };
     c.off = HOLD.registerComposer(c.api);
     return c;
   };
@@ -123,9 +140,34 @@ test("the composer something was opened over: the one with the focus, while it t
   assert.equal(HOLD.focusedComposer(null), null);
   assert.equal(HOLD.focusedComposer({ matches: () => false }), null, "the focus elsewhere: saved to the vault alone");
   const hold = HOLD.focusedComposer(b.caret);
+  // The browser puts the caret at the start as the focus is handed back: the hold keeps where it was, and is.
+  b.sel = { start: 0, end: 0 };
   assert.equal(hold.attach("chip"), true);
+  b.sel = { start: 0, end: 0 };
+  b.inert = true;
   hold.focus();
-  assert.deepEqual([a.calls, b.calls], [[], [["insert", "chip"], ["focus"]]]);
+  frame();
+  frame();
+  b.inert = false;
+  frame();
+  frame();
+  const there = { start: 6, end: 6 };
+  assert.deepEqual([a.calls, b.calls], [[], [["insert", "chip", { start: 4, end: 4 }], ["focus", there], ["focus", there], ["focus", there]]], "asked until the page lets it, and no more");
+  assert.equal(heard.size, 0, "nothing left listening");
+  b.calls = [];
+  // Words changed meanwhile (another tab): where they stand now, never a place in words gone.
+  b.sel = { start: 2, end: 5 };
+  const later = HOLD.focusedComposer(b.caret);
+  b.words = "Other";
+  assert.equal(later.attach("chip"), true);
+  // A run selected is never written over: after it. A key meanwhile is the member's.
+  b.sel = { start: 2, end: 5 };
+  assert.equal(HOLD.focusedComposer(b.caret).attach("chip"), true);
+  assert.deepEqual(b.calls, [["insert", "chip", null], ["insert", "chip", { start: 5, end: 5 }]]);
+  later.focus();
+  heard.get("keydown")();
+  frame();
+  assert.equal(b.calls.length, 2, "a key typed meanwhile: left alone");
   b.takes = false;
   assert.equal(hold.attach("chip"), false, "a queued message edited since takes words only");
   assert.equal(HOLD.focusedComposer(b.caret), null);
@@ -133,6 +175,7 @@ test("the composer something was opened over: the one with the focus, while it t
   b.at = "thr_3";
   assert.equal(hold.attach("chip"), false, "another draft shown since");
   hold.focus();
+  frame();
   b.at = "thr_2";
   b.off();
   assert.equal(hold.attach("chip"), false, "gone since");
@@ -177,7 +220,7 @@ async function appOn(env, opts = {}) {
 const HUB = resolve(here, "../../../target/release/pill-hub");
 const hubCmd = (hub, name, args) => JSON.parse(execFileSync(HUB, ["cmd", name, J(args), "--data", hub], { stdio: ["ignore", "pipe", "pipe"] }).toString());
 
-const KEYS = { Enter: 13, Escape: 27, ArrowDown: 40, ArrowUp: 38, Backspace: 8, k: 75 };
+const KEYS = { Enter: 13, Escape: 27, ArrowDown: 40, ArrowUp: 38, ArrowLeft: 37, Backspace: 8, k: 75 };
 async function key(app, k, modifiers = 0) {
   const code = k === "k" ? "KeyK" : k;
   const e = { key: k, code, modifiers, windowsVirtualKeyCode: KEYS[k], nativeVirtualKeyCode: KEYS[k] };
@@ -199,7 +242,9 @@ const fill = (sel, v) => `(() => { const i = document.querySelector(${J(sel)}); 
 const spy = `(() => { const p = __pill.the(); if (p.__spy) return true; const o = p.send.bind(p); p.__spy = true; window.__sent = []; p.send = (n, a, x) => { window.__sent.push([n, a]); return o(n, a, x); }; return true; })()`;
 
 test("in the app: /vault attaches an entry, its Add row and the palette's save one into the composer; sent as a chip", { timeout: 300_000 }, async () => {
-  const app = await appOn({ PILL_HUB_FEATURES: "composer_superpowers" });
+  const app = await appOn({ PILL_HUB_FEATURES: "composer_superpowers" }, { listen: true });
+  // The caret is given back within a frame or two of the focus: a hand is never that quick.
+  const settle = () => new Promise((r) => setTimeout(r, 300));
   const VALUES = ["hunter2-github-value", "4242424242424242", "pw-added-from-the-picker", "sk-added-from-the-palette", "pw-saved-from-nowhere"];
   const until = (cond, what, ms = 10_000) =>
     app.until(cond, ms).catch(async (e) => {
@@ -287,8 +332,12 @@ test("in the app: /vault attaches an entry, its Add row and the palette's save o
     await app.run(fill('.vt-add [data-covered]', VALUES[3]));
     await app.run(`[...document.querySelectorAll('.vt-add .u-sheet-f button')].pop().click()`);
     await until(`!${sheet} && ${chips}.includes('Stripe') && ${inWords}`, "saved and attached");
-    const draft = "Deploy with [[pill:vault:TRAVEL_CARD:Travel card]] and [[pill:vault:STAGING_DB:Staging db]] [[pill:vault:STRIPE:Stripe]] ";
-    assert.equal(await app.run(value), draft);
+    const attached = "Deploy with [[pill:vault:TRAVEL_CARD:Travel card]] and [[pill:vault:STAGING_DB:Staging db]] [[pill:vault:STRIPE:Stripe]] ";
+    assert.equal(await app.run(value), attached);
+    await settle();
+    await insert(app, "now ");
+    const draft = `${attached}now `;
+    assert.equal(await app.run(value), draft, "typing goes on after the chip");
 
     step("the sidebar's Search pressed from the words counts as from them, though the press took the focus");
     const at0 = await app.run(`(() => { const r = [...document.querySelectorAll('.col button[aria-label="Search"]')].find((b) => b.getClientRects().length).getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
@@ -302,7 +351,10 @@ test("in the app: /vault attaches an entry, its Add row and the palette's save o
     await until(`!${sheet} && ${inWords}`, "closed, the words focused");
     assert.equal(await app.run(value), draft);
 
-    step("Cancel attaches nothing, gives the words back and leaves nothing typed");
+    step("Cancel attaches nothing, gives the words back with the caret where it was and leaves nothing typed");
+    await settle();
+    for (let i = 0; i < 4; i++) await key(app, "ArrowLeft");
+    await settle();
     await key(app, "k", 2);
     await until(`document.activeElement?.matches('.srw .pcm input')`, "the palette");
     await insert(app, "vault");
@@ -313,6 +365,11 @@ test("in the app: /vault attaches an entry, its Add row and the palette's save o
     await app.run(`[...document.querySelectorAll('.vt-add .u-sheet-f button')][0].click()`);
     await until(`!${sheet} && ${inWords}`, "closed");
     assert.equal(await app.run(value), draft);
+    await settle();
+    await insert(app, "z");
+    assert.equal(await app.run(value), `${attached}znow `, "the caret where it was, among the words");
+    await key(app, "Backspace");
+    await until(`${value} === ${J(draft)}`, "taken out again");
 
     step("a reload keeps the chips and their marks; no value is on the device");
     await app.send("Page.reload", {});
@@ -334,7 +391,7 @@ test("in the app: /vault attaches an entry, its Add row and the palette's save o
     await app.run(`(document.querySelector('form.comp').requestSubmit(), true)`);
     await until(`window.__sent.some(([n]) => n === 'thread.send')`, "the send");
     const sent = await app.run(`window.__sent.find(([n]) => n === 'thread.send')[1].text`);
-    assert.equal(sent, "Deploy with [vault: Travel card (TRAVEL_CARD)](pill-vault://TRAVEL_CARD) and [vault: Staging db (STAGING_DB)](pill-vault://STAGING_DB) [vault: Stripe (STRIPE)](pill-vault://STRIPE)");
+    assert.equal(sent, "Deploy with [vault: Travel card (TRAVEL_CARD)](pill-vault://TRAVEL_CARD) and [vault: Staging db (STAGING_DB)](pill-vault://STAGING_DB) [vault: Stripe (STRIPE)](pill-vault://STRIPE) now");
     await until(`document.querySelectorAll('.msgs .ech[data-vault]').length === 3`, "the chips in the message", 15_000);
     assert.ok(!(await app.run(`document.querySelector('.msgs').textContent`)).includes("pill-vault://"));
     await until(`location.hash.includes('thr_')`, "the thread");
@@ -355,6 +412,9 @@ test("in the app: /vault attaches an entry, its Add row and the palette's save o
     await app.run(`[...document.querySelectorAll('.vt-add .u-sheet-f button')].pop().click()`);
     await until(`!${sheet} && document.body.textContent.includes('Solo saved to vault')`, "saved, said");
     assert.equal(await app.run(`location.hash`), at, "the screen stays");
+
+    step("the page threw nothing on the way");
+    assert.deepEqual(app.said.filter((s) => /is not a function|REACTIVITY_HALTED/.test(s.text)).map((s) => s.text.slice(0, 300)), []);
   } finally {
     await app.close();
   }

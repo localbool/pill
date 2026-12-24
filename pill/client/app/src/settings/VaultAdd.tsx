@@ -297,8 +297,8 @@ export function VaultAddHost(): JSX.Element {
       onClose={() => {
         const hold = untrack(asked)?.hold;
         setAsked(null);
-        // Once the sheet let the page go (it is inert until then): the words, the caret where it was or after the chip.
-        if (hold) requestAnimationFrame(() => hold.focus());
+        // The words, the caret where it was or after the chip.
+        hold?.focus();
       }}
     />
   );

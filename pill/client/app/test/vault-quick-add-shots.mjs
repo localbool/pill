@@ -64,6 +64,7 @@ const CHECK = `(() => {
     segOver: (() => { const s = all('.vt-kinds')[0]; return s ? s.scrollWidth - s.clientWidth : 0; })(),
     chips: chips.map((c) => c.textContent),
     raw: document.body.innerText.includes('[[pill:') || document.body.innerText.includes('pill-vault://'),
+    left: document.querySelectorAll('.vpk').length - all('.vpk').length,
     rows: all('.vpk .vpk-r .pkn').map((r) => r.textContent),
     picker: box('.vpk'), add: box('.vpk .vpk-add'), sheet: box('.vt-add'), save: box('.vt-add .u-sheet-f .u-btn'),
     attaches: all('.vt-att').length > 0,
@@ -127,6 +128,7 @@ try {
     await type("vault");
     await app.until(`[...document.querySelectorAll('.srw .rr.pa .rn')].some((r) => r.textContent === 'Add item to vault')`, 8_000);
   };
+  let sends = 0;
   const SHOW = {
     "picker-empty": async () => (await open(), await picker(1)),
     palette: async () => (await open(), await palette(true)),
@@ -167,8 +169,9 @@ try {
       await app.until(`document.querySelectorAll('.rte .ich[data-type="vault"]').length === 4 && !!document.querySelector('.rte .ich use[href="#i-card"]')`, 10_000);
     },
     sent: async () => {
-      // Sent from a new discussion's composer, as a member sends it: its own bubble, in the thread it makes.
-      await open("", DRAFT);
+      // Sent from a new discussion's composer, as a member sends it: its own bubble, in the thread it makes. Never the
+      // very words sent before: a draft that was sent is not given back (`drafts.ts`), so each ends in a space more.
+      await open("", DRAFT + " ".repeat(++sends));
       await app.run(`(__pill.go(${J({ project, screen: { kind: "new" } })}), true)`);
       await app.until(`document.querySelectorAll('.th.fresh .rte .ich[data-type="vault"]').length === 4`, 10_000);
       await app.run(`(document.querySelector('form.comp').requestSubmit(), true)`);
@@ -194,6 +197,7 @@ try {
     for (const v of VALUES) if (text.includes(v)) problems.push(`a value on the screen: ${v.slice(0, 4)}…`);
     for (const b of ["picker", "sheet", "save", "add"]) if (c[b] && (c[b].left < 0 || c[b].right > device.width || c[b].top < 0 || c[b].bottom > device.height)) problems.push(`${b} off the screen: ${J(c[b])}`);
     if (c.picker && (!c.add || c.add.bottom > c.picker.bottom)) problems.push("Add out of the picker's reach");
+    if (c.left || (c.sheet && c.picker)) problems.push("a closed picker left on the page");
     if (state === "add-attach" && !c.attaches) problems.push("does not say it attaches");
     if (state === "add-card" && c.attaches) problems.push("says it attaches, opened from no composer");
     if (state === "slash" && !c.slash.includes("Attach from vault")) problems.push(`no Attach from vault: ${J(c.slash)}`);

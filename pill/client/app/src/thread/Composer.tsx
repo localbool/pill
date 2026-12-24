@@ -1473,8 +1473,10 @@ export function Composer(props: {
     field: () => field?.element(),
     draft: () => untrack(draftKey),
     takesChips: () => !!field && !untrack(editing),
-    insert: (chip) => field?.insertChip(chip),
-    focus: () => field?.focus(true),
+    words: () => field?.value ?? "",
+    caret: () => field?.caret() ?? null,
+    insert: (chip, at) => field?.insertChip(chip, at),
+    focus: (at) => field?.focus(true, at),
   };
   onCleanup(registerComposer(held));
   // Another draft shown under it (a new thread's place switched): the picker was the last one's.

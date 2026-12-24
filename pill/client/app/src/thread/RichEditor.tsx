@@ -57,8 +57,10 @@ export interface EditorApi {
   /** Puts words in without it counting as typing (a draft given back, a queued message to edit). */
   load(text: string): void;
   serialized(): Serialized;
-  /** Focuses the field: at its end, or (`keep`) where its caret stands, as after words put in at it. */
-  focus(keep?: boolean): void;
+  /** Focuses the field: at its end, or (`keep`) where its caret stands, as after words put in at it, or at `at`. */
+  focus(keep?: boolean, at?: TextRange | null): void;
+  /** Where the caret stands, or last stood while the field had it; null when it never did. */
+  caret(): TextRange | null;
   /** Words at the caret, spaced from what is around them (dictation). */
   insertText(words: string): void;
   /**
@@ -68,7 +70,7 @@ export interface EditorApi {
    */
   insertBlock(words: string, opts?: { cursor?: boolean }): void;
   /** A chip at the caret, or at the end when the field has no caret. */
-  insertChip(chip: Chip): void;
+  insertChip(chip: Chip, at?: TextRange | null): void;
   /**
    * A quoted passage at the caret (else the end), on a line of its own, the caret on the line after it so the reply to
    * it is typed right under it. False when the field takes no chips now (a queued message edited).
@@ -1056,7 +1058,9 @@ export function RichEditor(props: {
       markSoon();
     },
     serialized: () => serialize(value()),
-    focus: (keep?: boolean) => {
+    caret: () => insertionPoint(),
+    focus: (keep?: boolean, given?: TextRange | null) => {
+      if (given && given.end <= flat(value()).length) lastSel = given;
       // Back where the caret last stood (after words just put in): the editor moves its caret only while it has the
       // focus, so it is focused first and then given the place, without a change to its words.
       if (keep && el && lastSel) {
@@ -1073,8 +1077,8 @@ export function RichEditor(props: {
       const spaced = spacedAt(flat(value()), at ?? null, words);
       putIn(spaced, spaced.length);
     },
-    insertChip(chip: Chip) {
-      putChip(chip, insertionPoint());
+    insertChip(chip: Chip, at?: TextRange | null) {
+      putChip(chip, at && at.end <= flat(value()).length ? at : insertionPoint());
     },
     insertQuote(excerpt: string, comment = "") {
       if (!chipsAllowed()) return false;

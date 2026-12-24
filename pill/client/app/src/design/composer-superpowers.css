@@ -121,6 +121,8 @@ html[data-u-at="phone"] .pm-sheet.u-sheet-in{height:86dvh}
 /* The vault's picker (`/vault`): the `/` list's popover, a field over the rows and Add under them. Only the rows scroll,
    so Add is always in reach; each row its mark, its name and, under it, its tokens. */
 .mnp.slp.vpk{display:flex;flex-direction:column}
+/* Its field is taller under a finger: the peek of the row past the fold is kept, as a pointer's list has it. */
+@media (pointer:coarse){.mnp.slp.vpk{--slp-h:min(424px,var(--u-pop-room,calc(var(--app-h,100dvh) - 16px)))}}
 .vpk-c{display:flex;flex:1 1 auto;flex-direction:column;min-height:0}
 .vpk-f{display:flex;flex:none;align-items:center;gap:8px;height:36px;margin:8px 8px 4px;padding:0 12px;border-radius:var(--u-r-pill,999px);
   background:var(--ground)}

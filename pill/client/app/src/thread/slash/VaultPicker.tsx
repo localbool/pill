@@ -83,8 +83,11 @@ function Picker(props: VaultPickerProps): JSX.Element {
       setLit(reading ? null : (rows[0] ?? null));
     },
   );
-  // Words typed start again at the top.
-  createEffect(query, () => box?.querySelector<HTMLElement>(".vpk-s")?.scrollTo({ top: 0 }));
+  // Words typed start again at the top. Never returned: `scrollTo` gives a promise in current browsers, and what an
+  // effect returns is its cleanup, called as the next letter is typed or the picker closes (Solid throws, and halts).
+  createEffect(query, () => {
+    void box?.querySelector<HTMLElement>(".vpk-s")?.scrollTo({ top: 0 });
+  });
   return (
     <Popover
       open={true}

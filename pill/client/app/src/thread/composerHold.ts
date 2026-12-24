@@ -1,9 +1,16 @@
 // The composers on screen, for what is opened over one (the ⌘K palette's "Add item to vault", the `/vault` picker's) and
 // puts a chip back into it once done. A hold is taken while the composer has the focus and is good only for the draft it
 // was taken on: the composer gone since, showing another draft, or taking words alone (a queued message edited), nothing
-// is put in and no focus moves.
+// is put in and no focus moves. It keeps the caret as it was taken: what closes over the composer hands it the focus back
+// by itself, and the browser then puts the caret at its start.
 
 import type { Chip } from "./composerModel";
+
+/** A place in the words, or a run of them. */
+export interface Caret {
+  start: number;
+  end: number;
+}
 
 /** A composer as it says itself: read live, never kept. */
 export interface HeldComposer {
@@ -13,17 +20,21 @@ export interface HeldComposer {
   draft(): string;
   /** Whether its words take chips now. */
   takesChips(): boolean;
-  /** Puts a chip in where its caret last stood. */
-  insert(chip: Chip): void;
-  /** Gives its words the focus, the caret where it last stood. */
-  focus(): void;
+  /** Its words as they are now, chips and all. */
+  words(): string;
+  /** Where its caret stands, or last stood. */
+  caret(): Caret | null;
+  /** Puts a chip in at `at`, or where its caret last stood. */
+  insert(chip: Chip, at: Caret | null): void;
+  /** Gives its words the focus, the caret at `at`, or where it last stood. */
+  focus(at: Caret | null): void;
 }
 
 /** One composer, as it stood when something was opened over it. */
 export interface ComposerHold {
   /** Puts the chip in at the caret; false when the composer is no longer there to take it. */
   attach(chip: Chip): boolean;
-  /** Gives the words the focus back, if the composer still shows them. */
+  /** Gives the words the focus back once the page lets it, if the composer still shows them, the caret where it was. */
   focus(): void;
 }
 
@@ -53,18 +64,43 @@ export function registerComposer(c: HeldComposer): () => void {
   };
 }
 
+/** The frames a hold waits for a closing sheet to let the page go: it is inert until then. */
+const FOCUS_FRAMES = 90;
+
 /** A hold on `c` as it is now. */
 export function holdComposer(c: HeldComposer): ComposerHold {
   const draft = c.draft();
+  // The caret alone, never a run selected: what is put in goes after those words, not over them.
+  const mark = () => {
+    const at = c.caret();
+    return { words: c.words(), at: at && { start: at.end, end: at.end } };
+  };
+  let kept = mark();
+  /** The caret kept, while the words are still the ones it was kept in. */
+  const at = () => (c.words() === kept.words ? kept.at : null);
   const there = () => composers.has(c) && c.draft() === draft && !!c.field()?.isConnected;
   return {
     attach(chip) {
       if (!there() || !c.takesChips()) return false;
-      c.insert(chip);
+      c.insert(chip, at());
+      kept = mark();
       return true;
     },
     focus() {
-      if (there()) c.focus();
+      // A key or a press meanwhile is the member's: the focus and the caret are theirs from then on.
+      let theirs = false;
+      const mine = () => void (theirs = true);
+      window.addEventListener("keydown", mine, true);
+      window.addEventListener("pointerdown", mine, true);
+      const step = (left: number) => {
+        const go = !theirs && there();
+        // Asked again until the words have it: the caret is placed only once they do.
+        if (go) c.focus(at());
+        if (go && left > 0 && !c.field()?.contains(document.activeElement)) return void requestAnimationFrame(() => step(left - 1));
+        window.removeEventListener("keydown", mine, true);
+        window.removeEventListener("pointerdown", mine, true);
+      };
+      requestAnimationFrame(() => step(FOCUS_FRAMES));
     },
   };
 }
